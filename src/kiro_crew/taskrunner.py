@@ -12,6 +12,7 @@ import logging
 import sys as _sys
 import threading
 import time
+import weakref
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
@@ -152,6 +153,7 @@ class TaskRunner:
     attach_workflow_service = _workflow_port.attach_workflow_service
     _workflow_begin = _workflow_port._workflow_begin
     _workflow_set_plan = _workflow_port._workflow_set_plan
+    _workflow_reopen_ended = _workflow_port._workflow_reopen_ended
     _mark_workflow_adapted = staticmethod(_workflow_port._mark_workflow_adapted)
     _workflow_persist_replacement = _workflow_port._workflow_persist_replacement
     _workflow_rebind = _workflow_port._workflow_rebind
@@ -318,6 +320,10 @@ class TaskRunner:
         self._snapshot_recovery_incomplete = False
         self._tasks: dict[str, asyncio.Task] = {}  # type: ignore[type-arg]
         self._start_lock = asyncio.Lock()
+        # One run's plan and step edits, in order; another run's edits never wait on them.
+        self._edit_locks: weakref.WeakValueDictionary[str, asyncio.Lock] = (
+            weakref.WeakValueDictionary()
+        )
         self._start_ids_in_flight: set[str] = set()
         self._plan_task: asyncio.Task | None = None  # type: ignore[type-arg]
         self._on_tool_approval: Callable[[LLMEvent], Awaitable[bool]] | None = None
@@ -406,6 +412,8 @@ class TaskRunner:
             # Sized here, ahead of the checks below, so the hop adds no yield
             # between one of them and the refresh.
             sized = await self._live_config_with_cap()
+            if self._runs.get(task_id) is not run:  # deleted while the start waited
+                raise ValueError(f"Run {task_id} not found")
             # An automatic adoption resumes only a run that is still waiting: one
             # cancelled while the sweep ran an earlier run stays cancelled. The
             # reservation above already refuses a cancel from here on.
@@ -461,6 +469,7 @@ class TaskRunner:
 
         async def _execute() -> None:
             watchdog_task: asyncio.Task | None = None  # type: ignore[type-arg]
+            duration_s = 0.0  # the attempt's awake-clock age, taken as it completes
             # Pessimistic from entry for a run that already owns a worktree:
             # the finally-block finalize() force-removes run.worktree_path,
             # and until _ensure_resumable_workspace positively identifies
@@ -510,6 +519,7 @@ class TaskRunner:
                 if run.status == "running" and not self._stopping():
                     run.status = "completed"
                     run.finished_at = time.time()
+                    duration_s = _run_steps._MonotonicAge.of_run_start(run).age(run.started_at)
                     await self._apersist_runs()
                     await self._notify(
                         "Task completed",
@@ -571,7 +581,7 @@ class TaskRunner:
                                 await git_coord.finalize(run)
                             except Exception:
                                 logger.debug("Git finalize failed", exc_info=True)
-                        await self._workflow_finalize(run)
+                        await self._workflow_finalize(run, duration_s=duration_s)
                         if self._consolidator:
                             self._consolidator.maybe_consolidate(history_key)
                 finally:
@@ -617,8 +627,13 @@ class TaskRunner:
         if prior is not None and not prior.done():
             raise ValueError("Cannot retry while the previous run is still finishing")
 
+        steps = run.tasks  # a plan edit replaces this list, never edits it in place
         await self._reserve_start(task_id)
         try:
+            if self._runs.get(task_id) is not run:  # deleted while the retry waited
+                raise ValueError(f"Run {task_id} not found")
+            if run.tasks is not steps:  # a plan edit queued ahead replaced the steps it named
+                raise ValueError(f"Run {task_id} changed while the retry waited")
             # Resolve fallible prerequisites before resetting results. After the
             # acknowledged snapshot there must be no await before task handoff.
             history_key = await self._bound_history_key(
@@ -677,6 +692,7 @@ class TaskRunner:
 
         async def _retry() -> None:
             watchdog_task: asyncio.Task | None = None  # type: ignore[type-arg]
+            duration_s = 0.0  # the attempt's awake-clock age, taken as it completes
             # Pessimistic until the worktree is vouched for, as in execute_plan:
             # finalize() force-removes run.worktree_path.
             workspace_lost = bool(run.branch_name)
@@ -692,6 +708,7 @@ class TaskRunner:
                 if run.status == "running" and not self._stopping():
                     run.status = "completed"
                     run.finished_at = time.time()
+                    duration_s = _run_steps._MonotonicAge.of_run_start(run).age(run.started_at)
                     await self._apersist_runs()
                     await self._notify("Task completed", format_completion_summary(run), run=run)
             except asyncio.CancelledError:
@@ -748,7 +765,7 @@ class TaskRunner:
                                 await git_coord.finalize(run)
                             except Exception:
                                 logger.debug("Git finalize failed", exc_info=True)
-                        await self._workflow_finalize(run)
+                        await self._workflow_finalize(run, duration_s=duration_s)
                         if self._consolidator:
                             self._consolidator.maybe_consolidate(history_key)
                 finally:
