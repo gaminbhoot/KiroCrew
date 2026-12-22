@@ -855,6 +855,18 @@ describe('CrewProfileSettings harness', () => {
     expect(onSettingOpened).toHaveBeenCalledTimes(1)
   })
 
+  it('names a harness profile option by its base and id, and a plain harness as before', async () => {
+    mockApi.kirocrewConfig.mockResolvedValue({
+      dashboard: {}, agent: { harness_profiles: { 'claude-work': { base: 'claude', env: { CLAUDE_CONFIG_DIR: '/x' } } } },
+    })
+    readout({ harnesses: ['claude', 'claude-work', 'kas'] })
+    setup(member())
+    const options = open('acp_backend')
+    expect(await within(options).findByRole('radio', { name: /Claude Code \(claude-work\)/ })).toBeInTheDocument()
+    expect(within(options).queryByRole('radio', { name: /^claude-work/ })).toBeNull()
+    expect(within(options).getByRole('radio', { name: /^Claude Code(?! \()/ })).toBeInTheDocument()
+  })
+
   it('reads Inherited and names what that runs on, with no preview switch', async () => {
     readout()
     setup(member())

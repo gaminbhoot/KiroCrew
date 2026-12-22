@@ -1393,6 +1393,37 @@ describe('AgentBackendTab check again', () => {
     expect(screen.queryByTestId('agent-recheck-still-missing')).toBeNull()
   })
 
+  it('offers Check again on a saved Claude profile whose base is missing, and re-probes the base', async () => {
+    // The probe rows are keyed by the base harness, so the profile id finds none.
+    kirocrewConfigMock.mockResolvedValue({
+      agent: { acp_backend: 'claude-work', acp_backend_base: 'claude' },
+    })
+    schemaMock.mockReturnValue(schemaWith(['kiro', 'claude', 'kas', 'claude-work']))
+    missingClaude()
+    acpBackendRecheckMock.mockResolvedValue({
+      backend: probeRow('claude', { installed: 'installed', ...card() }),
+    })
+    wrap()
+    const button = await screen.findByRole('button', { name: 'Check again' })
+    fireEvent.click(button)
+    await waitFor(() => expect(acpBackendRecheckMock).toHaveBeenCalledWith('claude'))
+  })
+
+  it('shows a failed Check again on the profile row that asked, not under the base', async () => {
+    // The request goes to the base harness, but the failure belongs to the row whose
+    // button was pressed; keyed by the base id it painted nowhere on the profile card.
+    kirocrewConfigMock.mockResolvedValue({
+      agent: { acp_backend: 'claude-work', acp_backend_base: 'claude' },
+    })
+    schemaMock.mockReturnValue(schemaWith(['kiro', 'claude', 'kas', 'claude-work']))
+    missingClaude()
+    acpBackendRecheckMock.mockRejectedValue(new Error('boom'))
+    wrap()
+    fireEvent.click(await screen.findByRole('button', { name: 'Check again' }))
+    await waitFor(() => expect(acpBackendRecheckMock).toHaveBeenCalledWith('claude'))
+    expect(await screen.findByText(/install check failed|could not check/i)).toBeInTheDocument()
+  })
+
   it('splices the one re-checked row and leaves the others as they were', async () => {
     // A full refetch would re-read seven unmoved rows -- and would answer this
     // backend's row from the server's own TTL cache if the write landed inside the
@@ -1704,5 +1735,80 @@ describe('AgentBackendTab shared probe eligibility', () => {
     wrap()
     await waitFor(() => expect(row('Kiro Agent')).toBeInTheDocument())
     expect(screen.queryByRole('radio', { name: 'Claude Code' })).toBeNull()
+  })
+})
+
+describe('AgentBackendTab harness profile row', () => {
+  // A harness profile is a second sign-in of a built-in harness under its own id.
+  // The stored spelling; the gateway sends the command for the directory it installed.
+  const profiles = { 'claude-work': { base: 'claude', env: { CLAUDE_CONFIG_DIR: '~/Work Account' } } }
+  const SERVER_COMMAND = 'CLAUDE_CONFIG_DIR="$HOME/Work Account" claude'
+  const profileName = 'Claude Code (claude-work)'
+  const withProfile = (
+    acp_backend: string,
+    harness_profile_sign_in: Record<string, string> = { 'claude-work': SERVER_COMMAND },
+  ) => {
+    kirocrewConfigMock.mockResolvedValue({
+      agent: {
+        acp_backend,
+        acp_backend_base: acp_backend === 'claude-work' ? 'claude' : acp_backend,
+        harness_profiles: profiles,
+        harness_profile_sign_in,
+      },
+    })
+    schemaMock.mockReturnValue(schemaWith(['kiro', 'claude', 'kas', 'claude-work']))
+    acpBackendsMock.mockResolvedValue({
+      backends: [
+        probeRow('kas', card()),
+        probeRow('claude', { auth: { sign_in_remedy: 'Run: claude login', signs_in_separately: true }, ...card() }),
+      ],
+    })
+  }
+
+  it.each(['claude-work', 'kas'])('names the profile by its base and id, with the base mark (active %s)', async active => {
+    withProfile(active)
+    wrap()
+    await waitFor(() => expect(row(profileName)).toBeInTheDocument())
+    expect(screen.queryByRole('radio', { name: 'claude-work' })).toBeNull()
+    const label = rowLabel(profileName)
+    expect(within(label).getByTestId('harness-logo-claude')).toBeInTheDocument()
+    expect(within(label).queryByTestId('harness-logo-fallback')).toBeNull()
+  })
+
+  it('leads with the sign-in step and a copyable command, not "ready to use"', async () => {
+    withProfile('claude-work')
+    wrap()
+    await waitFor(() => expect(screen.getByTestId('agent-harness-profile-sign-in')).toBeInTheDocument())
+    const step = screen.getByTestId('agent-harness-profile-sign-in')
+    expect(step).toHaveTextContent('Sign in to this profile once before you use it')
+    // The gateway's command, verbatim: never one built from the stored spelling.
+    expect(within(step).getByRole('button', { name: 'Copy command' }).textContent).toBe(SERVER_COMMAND)
+    expect(detail().textContent).not.toContain('is installed and ready to use')
+    // The base's remedy signs in the default account: not offered for the profile.
+    expect(screen.queryByText('Run: claude login')).toBeNull()
+    expect(detail().textContent).not.toContain('gateway host')
+  })
+
+  it('shows the restart line and no command for a profile the gateway has not installed', async () => {
+    withProfile('claude-work', {})
+    wrap()
+    await waitFor(() => expect(screen.getByTestId('agent-harness-profile-sign-in')).toBeInTheDocument())
+    const step = screen.getByTestId('agent-harness-profile-sign-in')
+    expect(step).toHaveTextContent('This profile takes effect after Kiro Crew restarts.')
+    expect(step).not.toHaveTextContent('Sign in to this profile once')
+    expect(within(step).queryByRole('button', { name: 'Copy command' })).toBeNull()
+    expect(step.textContent).not.toContain('CLAUDE_CONFIG_DIR')
+  })
+
+  it('keeps the plain Claude Code row as it was', async () => {
+    withProfile('kas')
+    wrap()
+    await waitFor(() => expect(row('Claude Code')).toBeInTheDocument())
+    highlight('Claude Code')
+    await waitFor(() => expect(detail().textContent).toContain('Claude Code is installed and ready to use.'))
+    expect(row('Claude Code')).toHaveAccessibleName('Claude Code')
+    expect(within(rowLabel('Claude Code')).getByTestId('harness-logo-claude')).toBeInTheDocument()
+    expect(screen.queryByTestId('agent-harness-profile-sign-in')).toBeNull()
+    expect(screen.getByText('Run: claude login')).toBeInTheDocument()
   })
 })
