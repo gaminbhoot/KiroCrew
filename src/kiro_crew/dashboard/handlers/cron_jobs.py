@@ -370,6 +370,12 @@ async def api_cron_tools(request: web.Request) -> web.Response:
             _audit_app_cron(schedule_app, "cron.tools", "denied", APP_JOB_NEEDS_AGENT)
             return web.json_response({"result": f"Error: {APP_JOB_NEEDS_AGENT}"})
 
+    from kiro_crew.dashboard import desktop_routine
+
+    in_apps = name == "cron_add" and arguments.get("works_in_apps") is True
+    not_in_apps = desktop_routine.refusal(state, actual, arguments) if in_apps else ""
+    if in_apps:
+        arguments = desktop_routine.own_fields(arguments)
     presented_token = request.headers.get("X-Session-Token", "")
     # Read while the verified caller's tab is open; cron_add records the answer. A
     # Bot's helper that runs as that Bot records the Bot's thread as the owner, so
@@ -384,7 +390,7 @@ async def api_cron_tools(request: web.Request) -> web.Response:
     # reads the latch that this same refresh set or cleared. cron_add already
     # refuses an unreadable store itself, after its channel-agent containment and
     # capability gate, so it keeps that order.
-    store_refusal = ""
+    store_refusal = not_in_apps
     crons = getattr(state, "crons", None)
     if crons is not None and name != "cron_add":
         await crons.list_jobs_async(True)
@@ -420,6 +426,7 @@ async def api_cron_tools(request: web.Request) -> web.Response:
                 session_token=token,
                 person_tab=caller_is_person_tab,
                 bot_thread_key=bot_thread,
+                works_in_apps=in_apps,
             )
         )
         # The chat folder a cron_add/cron_update names is checked, held and its
@@ -476,6 +483,8 @@ async def api_cron_tools(request: web.Request) -> web.Response:
     # gateway's runs, so the runs of the jobs it reports removed end here.
     if crons is not None:
         await end_removed_runs(crons, request.get(mcp_cron.REMOVED_JOB_IDS, ()))
+    if in_apps and not result.startswith("Error"):
+        result += desktop_routine.MADE
     state.push_refresh("crons")
     return web.json_response({"result": result})
 

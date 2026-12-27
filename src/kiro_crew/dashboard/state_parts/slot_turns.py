@@ -59,6 +59,7 @@ from collections.abc import Coroutine, Iterator
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, NamedTuple
 
+from kiro_crew.cron_service import run_mode
 from kiro_crew.dashboard.slot_buffers import SlotBufferCoordinator
 from kiro_crew.dashboard.slot_queue_repository import EMPTY_QUEUE_SIGNATURE, SlotQueueRepository
 from kiro_crew.dashboard.state_parts.transcript_rows import append_and_surface, row_mid
@@ -772,6 +773,9 @@ def append_pending_context(self: _ChatSlot, entry: dict[str, Any]) -> bool:
     if not self.has_pending_context_seat():
         return False
     self._pending_context.append(entry)
+    # Text for the chat: what a routine lent it is over. The routine's own request is queued
+    # before it lends anything.
+    run_mode.take_back(self.key)
     return True
 
 

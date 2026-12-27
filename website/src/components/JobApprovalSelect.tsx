@@ -46,8 +46,10 @@ function segmentIcon(segment: (typeof JOB_MODES)[number]['segment']) {
   return found ? <span className={found.color || undefined}>{found.icon}</span> : undefined
 }
 
-export default function JobApprovalSelect({ value, onChange, style }: {
+export default function JobApprovalSelect({ value, onChange, routine, style }: {
   value: string
+  /** The job works in the person's apps: it cannot be saved on Reads. */
+  routine?: boolean
   onChange: (value: string) => void
   style?: React.CSSProperties
 }) {
@@ -59,7 +61,7 @@ export default function JobApprovalSelect({ value, onChange, style }: {
   const refused = (m: (typeof JOB_MODES)[number]) =>
     m.value !== 'normal' && m.value !== 'approve_for_me' && policyDisabled.includes(m.policy)
   const shown = value === '' ? 'normal' : value
-  const rows = JOB_MODES.filter(m => !refused(m) || m.value === shown)
+  const rows = JOB_MODES.filter(m => (!refused(m) || m.value === shown) && !(routine && m.value === 'trust_reads'))
   const selected = rows.find(m => m.value === shown)
   // A trust root, as the chat picker is: no guide resolves or points at a grant.
   return (

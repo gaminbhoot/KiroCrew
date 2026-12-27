@@ -2882,7 +2882,9 @@
       "timeout": "タイムアウト",
       "timestamp": "タイムスタンプ",
       "trigger": "トリガー",
-      "held": "使用量の上限"
+      "held": "使用量の上限",
+      "not_run": "未実行",
+      "stopped": "停止しました"
     },
     "exportSessionItem": {
       "export_json": "インポート用にエクスポート (JSON)",
@@ -23105,6 +23107,7 @@
     "open_ask_app_failed": "「{{productName}} に質問」を開けませんでした",
     "turn_on": "オンにする",
     "panel": {
+      "routine": "ルーティン: {{name}}",
       "steps": "手順",
       "deny": "拒否",
       "allow": "許可",

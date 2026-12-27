@@ -172,8 +172,9 @@ function summonAnsweredInTime(summon: Promise<boolean>): Promise<boolean> {
 
 /** Report the panel live to the shell, and resolve whether the shell applied
  *  that report within `LIVE_ACK_TIMEOUT_MS`. Only an answer of true counts: no
- *  bridge, a refusal, a throw or no answer in time is false. Never rejects. */
-export function shellTookLive(bridge: DesktopAgentAPI | undefined, listening: boolean): Promise<boolean> {
+ *  bridge, a refusal, a throw or no answer in time is false. Never rejects. *show*: the app
+ *  brings a hidden panel up with it. */
+export function shellTookLive(bridge: DesktopAgentAPI | undefined, listening: boolean, show = false): Promise<boolean> {
   if (!bridge) return Promise.resolve(false)
   return new Promise(resolve => {
     const timer = setTimeout(() => resolve(false), LIVE_ACK_TIMEOUT_MS)
@@ -182,7 +183,7 @@ export function shellTookLive(bridge: DesktopAgentAPI | undefined, listening: bo
       resolve(took)
     }
     try {
-      Promise.resolve(bridge.reportState({ live: true, listening, tray: listening ? 'mic' : 'rest' })).then(took => answer(took === true), () => answer(false))
+      Promise.resolve(bridge.reportState({ live: true, listening, tray: listening ? 'mic' : 'rest', ...(show ? { show } : {}) })).then(took => answer(took === true), () => answer(false))
     } catch {
       answer(false)
     }
@@ -1359,6 +1360,7 @@ export function useDesktopAgentPanel() {
     run,
     cardsEnded,
     live,
+    helpersOnly,
     listening,
     sendsHeard,
     speaking,

@@ -7,14 +7,14 @@ import { isTrustRootTarget } from '../guide/findTargetPolicy'
 
 afterEach(cleanup)
 
-function renderSelect(value: string, disabled: string[] = []) {
+function renderSelect(value: string, disabled: string[] = [], routine = false) {
   const onChange = vi.fn()
   const store = createTestStore({
     dashboard: { status: { disabled_approval_modes: disabled } } as never,
   })
   render(
     <Provider store={store}>
-      <JobApprovalSelect value={value} onChange={onChange} />
+      <JobApprovalSelect value={value} onChange={onChange} routine={routine} />
     </Provider>,
   )
   return onChange
@@ -27,6 +27,14 @@ function open() {
 }
 
 describe('JobApprovalSelect', () => {
+  it('does not offer Reads to a routine that works in apps: it cannot be saved', () => {
+    renderSelect('', [], true)
+    open()
+    expect(screen.getAllByRole('option').map(r => r.textContent)).toEqual([
+      expect.stringContaining('Normal'), expect.stringContaining('Approve for me'), expect.stringContaining('Trust'),
+    ])
+  })
+
   it('offers the chat modes in the chat order, Approve for me shown but not pickable', () => {
     renderSelect('')
     open()
