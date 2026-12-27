@@ -27,6 +27,7 @@ from itertools import islice
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
 
+from kiro_crew import history_late_results as late
 from kiro_crew.context_assembly.replay import is_steered_wake
 from kiro_crew.history_archive_text import (
     lost_segment_paths,
@@ -310,6 +311,11 @@ def newest_first(
     paged: dict[str, Any] = {}
     unpaged: set[str] = set()
 
+    def skip_line(raw: bytes) -> bool:
+        return skip is not None and skip(raw) and late.MARK not in raw
+
+    skip_plain = None if skip is None else skip_line
+
     def live_rows(given: Iterator[dict]) -> Iterator[dict]:
         nonlocal passing
         for row in given:
@@ -324,11 +330,15 @@ def newest_first(
             stamp = reads._file_stamp(log._path(member))
             if stamp is None:
                 continue
-            yield from live_rows(_live_newest_first(log, member, stamp, paged, unpaged))
+            # A row of the live file can carry the result of an archived tool row.
+            results: dict[str, dict[str, Any]] = {}
+            live = _live_newest_first(log, member, stamp, paged, unpaged)
+            yield from live_rows(late.newest_first(live, results))
             try:
-                yield from _archived_newest_first(
-                    log, member, stamp, skip, all_recorded, clear_gone
+                archived = _archived_newest_first(
+                    log, member, stamp, skip_plain, all_recorded, clear_gone
                 )
+                yield from late.newest_first(archived, results)
             except OSError:
                 _HISTORY_LOGGER.warning(
                     "archived rows of %s could not be read; its newest rows are incomplete",

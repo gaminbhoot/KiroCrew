@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import IO, TYPE_CHECKING, AbstractSet, Any, Literal, overload
 
 import kiro_crew._facade_mirror as _facade_mirror
+from kiro_crew import history_late_results as late
 from kiro_crew import (  # noqa: F401
     history_line_writes,
     history_patience,
@@ -945,6 +946,7 @@ _BOUND_FOR_IMPORTERS = (
     hashlib,
     is_steered_wake,
     is_warm_task_brief_message,
+    late,
     logging,
     message_row,
     raise_if_splitlines_boundary,

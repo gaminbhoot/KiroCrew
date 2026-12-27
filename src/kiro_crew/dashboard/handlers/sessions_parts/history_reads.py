@@ -60,6 +60,8 @@ from kiro_crew.history import (
     transcript_stems,
     transcript_withholds_derivation,
 )
+from kiro_crew.history_archive_rows import files_after
+from kiro_crew.history_late_results import placed
 from kiro_crew.history_search import (
     SearchRows,
     _has_user_content,
@@ -1052,10 +1054,15 @@ async def api_session_archive_read(request: web.Request) -> web.Response:
 
     def _read_capped(p: Path, limit: int = 250_000) -> str:
         # What the owner's Crew API alone reads of a row is taken out before the rows are
-        # counted. It is a small part of a row, so twice the limit is enough to read.
+        # counted, and a result saved on a later row, in this file or one after it, is put
+        # on its own first. That is mostly a small part of a row, so twice the limit is
+        # enough to read.
         with p.open(encoding="utf-8", errors="surrogateescape") as f:
             data = f.read(2 * limit)
-        data = "".join(line_without_tool_data(line) for line in io.StringIO(data))[:limit]
+        if len(data) == 2 * limit:  # the last line is cut, and may end up under the limit
+            data = data[: data.rfind("\n") + 1] or data
+        lines = placed(list(io.StringIO(data)), files_after(p))
+        data = "".join(line_without_tool_data(line) for line in lines)[:limit]
         # Truncate at last newline to keep NDJSON valid.
         if len(data) == limit:
             nl = data.rfind("\n")

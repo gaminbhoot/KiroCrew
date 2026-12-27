@@ -31,7 +31,7 @@ from typing import IO, TYPE_CHECKING
 from kiro_crew import _facade_mirror, history_listing_memo, history_patience
 from kiro_crew._sqlite_compat import is_cjk_char, script_runs  # noqa: F401 - facade re-exports
 from kiro_crew.cron_service.identity import is_stateless_cron_run_key
-from kiro_crew.history_archive_text import iter_rotated_texts, row_identity
+from kiro_crew.history_archive_text import iter_rotated_texts, rotated_segment_paths, row_identity
 from kiro_crew.history_cache import _GroupRecencyMemo
 from kiro_crew.history_derivation import is_incognito_transcript
 from kiro_crew.history_index import (
@@ -41,6 +41,7 @@ from kiro_crew.history_index import (
     SessionSearchIndex,
     fold_texts,
 )
+from kiro_crew.history_late_results import LateTexts, own_text
 from kiro_crew.history_patience import FolderNotAnswering, read_each
 from kiro_crew.history_search_listing import (  # noqa: F401 - facade re-exports
     _CREW_CATALOG_FIELDS,
@@ -1715,7 +1716,8 @@ class SessionCatalogProjection:
         refusal row and a live row whose ``row_identity`` the archive yielded, so
         a row an interrupted rotation left in both is counted once. With *roles*,
         a row whose ``role`` is not in it is skipped too: the meaning leg reads
-        only what ``search_chat_history`` may show.
+        only what ``search_chat_history`` may show. What a later row carries of a
+        text is part of that text (``history_late_results.LateTexts``).
 
         A generator rather than a list so a caller can stop early — closing it
         closes the file — which is what lets :meth:`_content_snippet` read only as
@@ -1730,10 +1732,11 @@ class SessionCatalogProjection:
         # The size-rotated head first: it is older than every row the live file
         # still holds, and the chat's own paging corpus serves it too.
         archived: set[str | bytes] = set()
-        for identity, text in iter_rotated_texts(self._log._dir, key, roles=roles):
+        path = self._log._path(key)
+        late = LateTexts(lambda: [*rotated_segment_paths(self._log._dir, key), path])
+        for identity, text in iter_rotated_texts(self._log._dir, key, roles=roles, late=late):
             archived.add(identity)
             yield text if raw else shown_text(text)
-        path = self._log._path(key)
         with open(path, "rb") as handle:
             for line in bounded_records(handle, path, label="history_search"):
                 line = line.strip()
@@ -1745,12 +1748,12 @@ class SessionCatalogProjection:
                     continue
                 if not isinstance(data, dict) or data.get("_type") == "metadata":
                     continue
-                if is_refusal_row(data):
+                if is_refusal_row(data) or (own := own_text(data)) is None:
                     continue
-                if roles is not None and str(data.get("role", "")).lower() not in roles:
+                content, role, mid = own
+                if roles is not None and role not in roles:
                     continue
-                content = data.get("content")
-                if isinstance(content, str) and content:
+                if content := late.whole(content, mid):
                     if archived and row_identity(data, line) in archived:
                         # A rotation that stopped before its live rewrite left
                         # this row in the archive too, which already yielded it.

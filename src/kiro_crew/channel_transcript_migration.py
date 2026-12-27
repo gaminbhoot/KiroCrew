@@ -73,6 +73,7 @@ from kiro_crew.history import (
     transcript_stem,
 )
 from kiro_crew.history_files import CacheIdentity, _cache_identity
+from kiro_crew.history_late_results import merged as with_results
 from kiro_crew.history_metadata_line import parse_metadata_line
 from kiro_crew.history_projection import DISPLAY_ONLY_ROLES
 from kiro_crew.history_rewrite import rewrite_transcript, undecodable_copies
@@ -462,7 +463,8 @@ class _Read(NamedTuple):
 
     def messages(self) -> list[dict]:
         rows = (message_row(line) for line in (self.text or "").splitlines())
-        return [row for row in rows if row is not None]
+        # Each with its own result: the row that carries it can be the copy that is dropped.
+        return with_results([row for row in rows if row is not None])
 
 
 def _stamp(path: Path) -> CacheIdentity | None:

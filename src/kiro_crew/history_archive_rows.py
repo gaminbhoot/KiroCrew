@@ -32,7 +32,8 @@ from kiro_crew.history_archive_text import (
     rotated_segment_paths,
 )
 from kiro_crew.history_cache import _LRUCache
-from kiro_crew.history_files import is_rotate_header
+from kiro_crew.history_files import archive_segment_stem, is_rotate_header
+from kiro_crew.history_late_results import completed
 
 #: Start and end offsets of each message row of a segment, 16 bytes a row: a whole
 #: Bot history of a few hundred thousand rows fits several times over.
@@ -166,6 +167,8 @@ def read_rotated_range(base_dir: Path, live: Path, start: int, end: int) -> list
     _head, known = _load_record(_record_file(base_dir, stem))
     rows: list[dict] = []
     first = 0
+    # Where the rows after the page are, for a result one of them carries.
+    after: list[tuple[Path, int]] = []
     for path in rotated_segment_paths(base_dir, stem):
         entry = known.get(path.name)
         if not isinstance(entry, list) or len(entry) not in _ENTRY_LENGTHS:
@@ -186,8 +189,32 @@ def read_rotated_range(base_dir: Path, live: Path, start: int, end: int) -> list
                         rows.append(row)
             except (OSError, ValueError, RecursionError):
                 return None
+            after = [(path, ends[min(end - first, count) - 1])]
+        elif count and first >= end:
+            after.append((path, 0))
         first += count
-    return rows if len(rows) == min(end, first) - start else None
+    if len(rows) != min(end, first) - start:
+        return None
+    return completed(rows, [*after, (live, 0)])
 
 
-__all__ = ["read_rotated_range", "warm_newest_offsets", "warm_row_offsets"]
+def files_after(segment: Path) -> list[tuple[Path, int]]:
+    """Where rows can be that carry a result for the first rows of the archive file *segment*.
+
+    As ``history_late_results.completed`` takes it: the file itself, and the files that go on
+    from a ``rotate`` segment. What another segment holds was taken out of the chat. BLOCKING;
+    may raise ``OSError``.
+    """
+    after = [(segment, 0)]
+    stem = archive_segment_stem(segment.name)
+    if stem is None or _row_offsets(segment) is None:
+        return after
+    base = segment.parent.parent
+    segments = [path.name for path in rotated_segment_paths(base, stem)]
+    if segment.name in segments:
+        later = segments[segments.index(segment.name) + 1 :]
+        after += [(segment.with_name(name), 0) for name in later]
+    return [*after, (base / f"{stem}.jsonl", 0)]
+
+
+__all__ = ["files_after", "read_rotated_range", "warm_newest_offsets", "warm_row_offsets"]

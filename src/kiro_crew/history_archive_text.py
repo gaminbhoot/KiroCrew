@@ -43,6 +43,7 @@ from kiro_crew.history_files import (
     is_rotate_header,
     path_present,
 )
+from kiro_crew.history_late_results import LateTexts, own_text
 from kiro_crew.history_metadata_line import (
     METADATA_LINE_READABLE,
     METADATA_LINE_TRANSIENT,
@@ -838,8 +839,8 @@ def record_full_read(
 def row_identity(row: dict, line: str) -> str | bytes:
     """What two copies of one transcript *row* share: its ``meta.mid``, else a digest of its *line*.
 
-    Rotation archives a row's line verbatim, so a copy a crash left behind is the
-    same line, and a ``mid`` also matches a copy a later rewrite re-serialized.
+    Rotation archives a row's line verbatim, unless a tool's result moves on or off it,
+    so a copy a crash left behind is the same line, and a ``mid`` also matches a copy a later rewrite re-serialized.
     """
     meta = row.get("meta")
     mid = meta.get("mid") if isinstance(meta, dict) else None
@@ -1212,14 +1213,13 @@ _SEGMENT_ROW_OVERHEAD = 96
 #: container counts toward the byte ceiling and not only its rows.
 _SEGMENT_ENTRY_OVERHEAD = 512
 
-_SegmentRow = tuple["str | bytes", str, str]
+_SegmentRow = tuple["str | bytes", str, str, str]
 
 
 def _segment_rows_weight(rows: tuple[_SegmentRow, ...]) -> int:
     """Retained bytes of a cached segment: every row field plus the per-entry overhead."""
     return _SEGMENT_ENTRY_OVERHEAD + sum(
-        identity.__sizeof__() + text.__sizeof__() + role.__sizeof__() + _SEGMENT_ROW_OVERHEAD
-        for identity, text, role in rows
+        sum(field.__sizeof__() for field in row) + _SEGMENT_ROW_OVERHEAD for row in rows
     )
 
 
@@ -1242,7 +1242,7 @@ def _segment_key(path: Path) -> str | None:
 
 
 def _parse_segment(path: Path) -> Iterator[_SegmentRow]:
-    """Yield ``(row_identity, content, lowered role)`` for each searchable row of one segment.
+    """Yield ``(row_identity, *own_text)`` for each searchable row of one segment.
 
     Nothing role- or segment-order dependent happens here, so the result is a pure
     function of the file. A segment whose header is damaged, or is not a ``rotate``
@@ -1270,11 +1270,10 @@ def _parse_segment(path: Path) -> Iterator[_SegmentRow]:
                 row = json.loads(line)
             except (ValueError, RecursionError):
                 continue
-            if not isinstance(row, dict) or "_type" in row or is_refusal_row(row):
+            if not isinstance(row, dict) or "_type" in row:
                 continue
-            content = row.get("content")
-            if isinstance(content, str) and content:
-                yield row_identity(row, line), content, str(row.get("role", "")).lower()
+            if (own := None if is_refusal_row(row) else own_text(row)) is not None:
+                yield row_identity(row, line), *own
 
 
 def _segment_rows(path: Path) -> Iterator[_SegmentRow]:
@@ -1295,13 +1294,7 @@ def _segment_rows(path: Path) -> Iterator[_SegmentRow]:
     running = _SEGMENT_ENTRY_OVERHEAD
     for row in _parse_segment(path):
         if collected is not None:
-            identity, text, role = row
-            running += (
-                identity.__sizeof__()
-                + text.__sizeof__()
-                + role.__sizeof__()
-                + _SEGMENT_ROW_OVERHEAD
-            )
+            running += sum(field.__sizeof__() for field in row) + _SEGMENT_ROW_OVERHEAD
             if running > _SEGMENT_MEMO_MAX_BYTES:
                 collected = None  # too big to cache: stop holding rows, keep yielding
             else:
@@ -1314,12 +1307,17 @@ def _segment_rows(path: Path) -> Iterator[_SegmentRow]:
 
 
 def iter_rotated_texts(
-    base_dir: Path, key: str, *, roles: AbstractSet[str] | None = None
+    base_dir: Path,
+    key: str,
+    *,
+    roles: AbstractSet[str] | None = None,
+    late: LateTexts | None = None,
 ) -> Iterator[tuple[str | bytes, str]]:
     """Yield ``(row_identity, content)`` for *key*'s ``rotate`` segments' rows, oldest first.
 
     With *roles*, a row whose ``role`` is not in it is skipped, as
-    ``_iter_message_texts`` skips it in the live file.
+    ``_iter_message_texts`` skips it in the live file. *late* has what later rows
+    carry of the content; without it only the archive is searched for that.
 
     The same rows ``read_rotated_messages`` serves: other archive reasons hold
     text the product discarded (a rewind, a regenerate), so they stay out.
@@ -1336,10 +1334,13 @@ def iter_rotated_texts(
     keeps those too.
     """
     earlier: set[str | bytes] = set()
+    late = late or LateTexts(lambda: rotated_segment_paths(base_dir, key))
     for path in rotated_segment_paths(base_dir, key):
         this_segment: set[str | bytes] = set()
-        for identity, content, role in _segment_rows(path):
+        for identity, content, role, mid in _segment_rows(path):
             if roles is not None and role not in roles:
+                continue
+            if not (content := late.whole(content, mid)):
                 continue
             this_segment.add(identity)
             if identity not in earlier:
