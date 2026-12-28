@@ -1250,6 +1250,7 @@ async def stop_slot_turn_for_person(
     report hold when the stop did not take; an app's Stop holds neither.
     *cron_cancel_of*, awaited between the two holds, decides ``cron_cancel``.
     """
+    from kiro_crew import crew_pause
     from kiro_crew.dashboard import mate_thread_wakes, stop_report_hold, terminal_run_wake
 
     if person:
@@ -1264,7 +1265,8 @@ async def stop_slot_turn_for_person(
     runs_held = terminal_run_wake.hold(state, slot) if person else []
     before_stop = (slot._stop_generation, slot._stop_state)
     try:
-        answer = await stop_slot_turn(state, slot, **stop_kwargs)
+        # Nor does Resume all continue the turn.
+        answer = await crew_pause.stop_for_person(slot, stop_slot_turn(state, slot, **stop_kwargs))
     except BaseException:
         # Raised before the stop moved the slot's stop state, which it does before
         # any await: nothing was stopped, so nothing is held. After that it stays.
