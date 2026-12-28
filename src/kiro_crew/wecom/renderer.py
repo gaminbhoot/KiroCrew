@@ -33,6 +33,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.constants import MARKER_WRAPPERS, strip_control_comments
 from kiro_crew.messaging.commands import empty_turn_notice_zh
 from kiro_crew.messaging.display_safety import joins_to_a_credential, safe_split_offset
 from kiro_crew.messaging.outbound_files import (
@@ -155,8 +156,34 @@ def _render_options_as_text(text: str, *, hide_partial: bool = True) -> str:
     rather than rendered, so protocol markup never flashes as raw text mid-stream.
     The sealed frame passes ``hide_partial=False``: no frame follows it, so a
     fragment still there is the assistant's own text and is kept.
+
+    The control-tag lines around the trailer are peeled on both sides, with the
+    same *hide_partial*, as :func:`render_options_as_text` does.
+
+    A live frame also holds back a last line that is still a prefix of the
+    opener (``[``, ``[OP``, or ``**[OP`` behind a Markdown wrapper), including
+    a line of only ``*``/``_`` wrappers (``**``) that the marker may still
+    follow; ``split_options_trailer`` only judges a tail that already holds all
+    of ``[OPTIONS``. A line of only backticks stays: it may be a code fence.
+    Every frame's delivery offset assumes later frames extend it, so a live
+    frame must not show a tail, or the control tags before it, that the sealed
+    frame will drop: a bubble rolled at that offset would leave the final
+    choices past the end of a shorter final text.
     """
+    text = strip_control_comments(text, hide_partial=hide_partial)
+    if hide_partial:
+        last_line_start = text.rfind("\n") + 1
+        last_line = text[last_line_start:].strip()
+        opener = last_line.lstrip(MARKER_WRAPPERS)
+        wrapper_run = len(last_line) - len(opener)
+        # shortcut: a backtick-only line is left alone, since it can be a code
+        # fence the rotation seam reopens; a backtick-wrapped marker split right
+        # after its backticks is not held back, and needs fence awareness here.
+        held = opener or "`" not in last_line
+        if last_line and held and wrapper_run <= 3 and "[OPTIONS".startswith(opener):
+            text = strip_control_comments(text[:last_line_start].rstrip())
     body, choices = split_options_trailer(text, hide_partial=hide_partial)
+    body = strip_control_comments(body, hide_partial=hide_partial)
     if not choices:
         return body
     listing = format_overflow(choices, start=0)
