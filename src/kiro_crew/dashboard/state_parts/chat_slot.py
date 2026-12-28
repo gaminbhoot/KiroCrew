@@ -144,6 +144,7 @@ class _ChatSlot:
         "_trust_reads_held",
         "_posture_inherited",
         "_member_approval_seeded",
+        "_member_approval_from",
         "_trusted_patterns",
         "_trusted_pattern_deadlines",
         "_deny_waivers",
@@ -732,6 +733,7 @@ class _ChatSlot:
     _trust_reads_held: bool
     _posture_inherited: bool
     _member_approval_seeded: bool
+    _member_approval_from: str | None
     _trusted_patterns: set[str]
     _trusted_pattern_deadlines: dict[str, GrantDeadline]
     _deny_waivers: set[str]
