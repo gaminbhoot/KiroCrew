@@ -8,7 +8,7 @@ import { ALL_UNAVAILABLE } from '../../../api/sharedCrewUi'
 import type { ChatMessage } from '../../../types'
 import { __resetGatewayConnectedForTests, attachReport, sendErrorToChat, setGatewayConnected } from '../../../utils/errorReport'
 import { QueuedSendLabel } from './QueuedSendLabel'
-import { queuedAdmissionRow } from './queuedAdmissionRow'
+import { queuedAdmissionRow, queuedLabelRow } from './queuedAdmissionRow'
 
 const held = vi.hoisted(() => ({ actions: new Set<string>() }))
 vi.mock('../../../hooks/sharedCrew/useOwnerOnlyAction', () => ({ useOwnerOnlyAction: (action: string) => held.actions.has(action) }))
@@ -141,6 +141,30 @@ describe('Start now on the queued line', () => {
     expect(queuedAdmissionRow([...messages, { role: 'user', content: 'merged row' } as ChatMessage], true, 'w-merged', [])).toBe(4)
   })
 
+  it('puts the action on a requeued steer that a drain merged after a waiting send', () => {
+    const messages = [
+      { role: 'user', content: 'finished turn' },
+      { role: 'user', content: 'waiting send', meta: { mid: 'm-send', queuedEntryId: 'q-send' } },
+      { role: 'user', content: 'requeued steer', meta: { mid: 'm-steer' } },
+    ] as ChatMessage[]
+    expect(queuedAdmissionRow(messages, true, 'w-merged', ['q-send', 'q-steer'], 'm-steer')).toBe(2)
+    expect(queuedAdmissionRow(messages, true, 'w-merged', ['q-send', 'q-steer'])).toBe(1)
+    expect(queuedAdmissionRow(messages, true, 'w-merged', ['q-send', 'q-steer'], 'm-gone')).toBe(1)
+  })
+
+  it('puts no action on an answered send when the waiting turn runs on a notification row', () => {
+    const messages = [
+      { role: 'user', content: 'answered send', ts: 't1', meta: { mid: 'm-send' } },
+      { role: 'assistant', content: 'reply', ts: 't2' },
+      { role: 'system', content: 'cron notice', ts: 't3', meta: { mid: 'm-cron' } },
+    ] as ChatMessage[]
+    expect(queuedAdmissionRow(messages, true, 'w-cron', [], 'm-cron')).toBe(-1)
+    expect(queuedAdmissionRow(messages, true, 'w-cron', [])).toBe(0)
+    const kept = { slot: 's', ts: 't1', workId: 'w-old' }
+    expect(queuedLabelRow(messages, 's', true, 'w-cron', kept, [], 'm-cron')).toEqual({ row: -1, anchor: null })
+    expect(queuedLabelRow(messages, 's', false, '', kept, [], 'm-cron')).toEqual({ row: 0, anchor: kept })
+  })
+
   it('puts no action on a row when the gateway does not say which sends the turn runs', () => {
     const messages = [
       { role: 'user', content: 'finished turn' },
@@ -231,11 +255,21 @@ describe('Start now on the queued line', () => {
     expect(queuedAdmissionRow(messages, true, 'w-c', [])).toBe(2)
   })
 
-  it('says what Start now costs beside the button', async () => {
+  it('says what Start now does in plain words on the line, not behind a tooltip', async () => {
     mount()
     const button = await findQueueState('start-now')
-    expect(document.getElementById(button.getAttribute('aria-describedby') ?? '')).toHaveTextContent('Runs this turn past the Crew limit. Other queued turns keep their place. Up to two can start early at once.')
-    expect(within(button.parentElement as HTMLElement).getByRole('button', { name: 'More information' })).toBeInTheDocument()
+    const line = 'Sends this message now, without waiting for a free spot. Other queued messages keep their place.'
+    expect(document.getElementById(button.getAttribute('aria-describedby') ?? '')).toHaveTextContent(line)
+    expect(screen.getByTestId('queued-send-start-now-cost')).toHaveTextContent(line)
+    expect(within(button.parentElement as HTMLElement).queryByRole('button', { name: 'More information' })).toBeNull()
+  })
+
+  it('names Cancel by the words it shows, so voice control can reach it', async () => {
+    mount()
+    await findQueueState('start-now')
+    const cancel = within(screen.getByTestId('queued-send')).getByRole('button', { name: 'Cancel send' })
+    expect(cancel).toHaveTextContent('Cancel send')
+    expect(cancel).not.toHaveAttribute('aria-label')
   })
 
   it('uses the admission work id for Start now, Cancel, and the reason', async () => {
@@ -247,14 +281,14 @@ describe('Start now on the queued line', () => {
     expect(await findQueueState('queued-send-why')).toHaveTextContent('Crew limit')
     fireEvent.click(screen.getByTestId('start-now'))
     await waitFor(() => expect(startNow).toHaveBeenCalledWith('tab-1', 'w-admission'))
-    fireEvent.click(screen.getByRole('button', { name: 'Cancel this queued message' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel send' }))
     await waitFor(() => expect(cancelWork).toHaveBeenCalledWith('w-admission', 7))
   })
 
   it('shows the translated line, not the exception text, when Cancel throws', async () => {
     cancelWork.mockRejectedValue(new Error('cancel failed at runtime'))
     mount()
-    fireEvent.click(await screen.findByRole('button', { name: 'Cancel this queued message' }, QUEUE_READ_TIMEOUT))
+    fireEvent.click(await screen.findByRole('button', { name: 'Cancel send' }, QUEUE_READ_TIMEOUT))
     const notice = await findQueueState('queued-send-cancel-error')
     expect(notice).toHaveTextContent('Cancel failed.')
     expect(notice).not.toHaveTextContent('cancel failed at runtime')
@@ -263,7 +297,7 @@ describe('Start now on the queued line', () => {
   it('hands the failed Cancel request to the agent with its report', async () => {
     cancelWork.mockRejectedValue(failedRequest('/api/shared-crew/work/cancel'))
     mount()
-    fireEvent.click(await screen.findByRole('button', { name: 'Cancel this queued message' }, QUEUE_READ_TIMEOUT))
+    fireEvent.click(await screen.findByRole('button', { name: 'Cancel send' }, QUEUE_READ_TIMEOUT))
     const notice = await findQueueState('queued-send-cancel-error')
     fireEvent.click(within(notice).getByRole('button', { name: 'Ask the agent' }))
     expect(vi.mocked(sendErrorToChat).mock.calls.at(-1)?.[0]).toContain('runtime_error')
@@ -272,7 +306,7 @@ describe('Start now on the queued line', () => {
   it('translates the open Cancel failure again after a language change', async () => {
     cancelWork.mockRejectedValue(new Error('cancel failed at runtime'))
     const { rerender } = mount()
-    fireEvent.click(await screen.findByRole('button', { name: 'Cancel this queued message' }, QUEUE_READ_TIMEOUT))
+    fireEvent.click(await screen.findByRole('button', { name: 'Cancel send' }, QUEUE_READ_TIMEOUT))
     await findQueueState('queued-send-cancel-error')
     await act(async () => { await i18next.changeLanguage('de') })
     rerender()
@@ -283,7 +317,7 @@ describe('Start now on the queued line', () => {
     workRead.mockResolvedValue({ items: [queued] } as never)
     mount()
     await waitFor(() => expect(workRead).toHaveBeenCalled())
-    expect(screen.queryByRole('button', { name: 'Cancel this queued message' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Cancel send' })).toBeNull()
   })
 
   it('hides the action when an older gateway supplies no admission work id', async () => {
@@ -321,7 +355,7 @@ describe('Start now on the queued line', () => {
     const button = await findQueueState('start-now')
     fireEvent.click(button)
     const notice = await findQueueState('start-now-refusal')
-    const row = screen.getByRole('button', { name: 'Cancel this queued message' }).parentElement
+    const row = screen.getByRole('button', { name: 'Cancel send' }).parentElement
     expect(row?.contains(button)).toBe(true)
     expect(row?.contains(notice)).toBe(false)
     expect(screen.getByTestId('queued-send').contains(notice)).toBe(true)
