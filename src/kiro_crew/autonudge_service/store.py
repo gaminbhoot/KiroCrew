@@ -20,6 +20,7 @@ at the trust boundary; it reads and records through this store.
 from __future__ import annotations
 
 import contextlib
+import errno
 import hashlib
 import json
 import logging
@@ -39,11 +40,7 @@ from kiro_crew.atomic_write import read_bytes_with_retry
 from kiro_crew.autonudge_service.model import AutoNudgeStoreUnvetted, NudgeLoop
 from kiro_crew.metrics import monitor_loops as monitor_loop_metrics
 from kiro_crew.monitoring.models import monitor_state_to_dict
-from kiro_crew.owner_only_files import (
-    ensure_directory,
-    owner_only_opener_for,
-    write_text_owner_only_in_home,
-)
+from kiro_crew.owner_only_files import ensure_directory, owner_only_opener_for
 
 # The service's own logger: callers and tests filter on it by name.
 logger = logging.getLogger("kiro_crew.autonudge")
@@ -92,13 +89,72 @@ def _rows_or_empty(value: Any) -> list:
     return value if isinstance(value, list) else []
 
 
+def _seed_store(path: Path) -> bool:
+    """Create the empty store at ``path`` whole, or leave no store there.
+
+    Returns whether this call made the store. The seed goes to a fresh name beside the
+    store, is synced, and is moved into place, so a write the disk cuts short leaves no
+    file for the next start to misread. The move is a link on POSIX and a rename on
+    Windows, and neither replaces a store another start made first: that one is kept.
+    Where the link fails for another reason, as on a filesystem with no hard links, the
+    move renames behind an existence check instead, which replaces a store another start
+    makes between the check and the rename.
+
+    A ``path`` that is a symlink stays one: the store is made the same way where it points.
+    Where the store's own open refuses a symlink, in the data home except on Windows, this
+    raises as that open does and never reads where the symlink points.
+    """
+    # Imported here, not at the top: that module loads a SQLite driver, and importing
+    # this store loads none.
+    from kiro_crew.sqlite_quarantine import move_without_overwrite
+
+    opener = owner_only_opener_for(path)
+    target = os.fspath(path)
+    # Followed as text: a Path drops the last slash of a link that names a folder.
+    while os.path.islink(target):
+        if opener is not None and hasattr(os, "O_NOFOLLOW"):
+            # The store's own open refuses a link here, so none is followed.
+            raise OSError(errno.ELOOP, os.strerror(errno.ELOOP), target)
+        # This open creates no file. It raises on a link loop.
+        with contextlib.suppress(FileNotFoundError):
+            open(target, "rb+").close()
+        try:
+            target = os.path.join(os.path.dirname(target), os.readlink(target))
+        except OSError:
+            # The link has gone: the caller looks at ``path`` again.
+            return False
+    # Short, to fit wherever autonudge.json does: Windows limits the length of a path.
+    tmp = Path(os.path.dirname(target), f".{secrets.token_urlsafe(6)}.tmp")
+    # Before the try: a file that already has this name is not this call's to remove.
+    fh = open(tmp, "x", encoding="utf-8", opener=opener)
+    try:
+        with fh:
+            fh.write(json.dumps({"version": _STORE_VERSION, "loops": []}))
+            fh.flush()
+            os.fsync(fh.fileno())
+        move_without_overwrite(tmp, Path(target))
+        return True
+    except FileExistsError:
+        # Another start made the store first; that one is read.
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+        return False
+    except BaseException:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+        raise
+
+
 @contextmanager
 def _locked_file(path: Path, mode: str) -> Iterator[Any]:
     # Owner-only in the data home (the store and its sidecar lock), like the
     # mkstemp-written commits that replace it.
     ensure_directory(path.parent)
     if "r" in mode and not path.exists():
-        write_text_owner_only_in_home(path, json.dumps({"version": _STORE_VERSION, "loops": []}))
+        made = _seed_store(path)
+        # A link can take the name, or leave it, while the first seed is being made.
+        if not made and not path.exists():
+            _seed_store(path)
     # "r" -> "r+": Windows msvcrt.locking requires WRITE access on the fd — a
     # read-only handle fails with EACCES, which platform_compat.file_lock
     # swallows (best-effort), silently degrading the reader's lock to a no-op
