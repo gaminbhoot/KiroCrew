@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import argparse
+import json
+import os
 import subprocess
+import sys
 import threading
 import time
 import types
@@ -10,12 +14,15 @@ import types
 import pytest
 from test_pod_windows_run import contained
 from test_pod_windows_run import model as model
+from test_pod_windows_stop_race import _held
 
 from kiro_crew import platform_compat as pc
 from kiro_crew.pod import _windows_run as runs
+from kiro_crew.pod import cli as pod_cli
 from kiro_crew.pod import runtime as rt
 from kiro_crew.pod import windows as win
 from kiro_crew.pod.config import EXIT_REFUSED_UNRECOVERABLE, POD_HEALTH_WAIT_SECS_DEFAULT
+from kiro_crew.testing.clock import ManualClock
 
 __all__ = ["model", "supervisor"]
 
@@ -297,6 +304,115 @@ def test_launcher_anchor_uses_dead_gateway_sidecar(supervisor, monkeypatch):
     )
     assert run() == 0
     assert anchors == [(4300, "200")]
+
+
+@pytest.mark.parametrize("hold", ["none", "undeletable", "open_handle"])
+def test_a_restarting_pod_reads_as_running_until_its_supervisor_stops_waiting(
+    supervisor, monkeypatch, hold
+):
+    """Until the successor is adopted the pid record names the gateway that exited.
+
+    The pod is restarting, not stopped, for that whole wait. Once the supervisor stops
+    waiting it drains its Job, and from then on the same readers read it as stopped,
+    also while another program holds the marker so that it cannot be deleted. On
+    Windows an ordinary open shares no delete access, as a scanner's open can.
+    """
+    cfg, state, run = supervisor
+    # The supervisor is this process: the run record names it as the publisher.
+    state.alive.add(os.getpid())
+    state.tokens[os.getpid()] = runs.read(cfg, "demo")["publisher"][1]
+    marker = win.handoff_marker_path(cfg, "demo")
+    if hold == "undeletable":
+        _held(monkeypatch, marker, holds=sys.maxsize)
+    handles = []
+    seen = []
+
+    def read(phase):
+        readers = (win.is_active(cfg, "demo"), win.unit_state(cfg, "demo"), win.active_names(cfg))
+        seen.append((phase, *readers))
+
+    def awaiting(_record, _reaped_pid, _reaped_token):
+        assert win.supervised_pid(cfg, "demo") is None
+        if hold == "open_handle":
+            handles.append(marker.open("rb"))
+        read("awaiting")
+        return None
+
+    drain = win.jobs.PodJob.terminate_and_wait
+
+    def draining(job, *, timeout):
+        read("draining")
+        return drain(job, timeout=timeout)
+
+    monkeypatch.setattr(win, "_await_successor", awaiting)
+    monkeypatch.setattr(win.jobs.PodJob, "terminate_and_wait", draining)
+    try:
+        assert run() == 0
+        read("drained")
+    finally:
+        for handle in handles:
+            handle.close()
+    assert seen == [
+        ("awaiting", True, ("active", 0), {"demo"}),
+        ("draining", False, ("inactive", 0), set()),
+        ("drained", False, ("inactive", 0), set()),
+    ]
+
+
+@pytest.mark.parametrize(
+    "case", ["late_in_the_window", "mid_rewrite", "expired", "supervisor_gone"]
+)
+def test_a_handoff_counts_only_while_its_marker_is_fresh_and_its_supervisor_lives(
+    model, monkeypatch, case
+):
+    """A marker counts for the whole adopt window, a full successor boot, and also
+    while a rewrite has emptied it. One left by a supervisor that died, or one older
+    than the window, names a stopped pod."""
+    cfg, _state = model
+    contained(cfg)  # A `ready` run whose supervisor is pid 777.
+    win.record_supervised_pid(cfg, "demo", 4242)  # The gateway that exited.
+    marker = win.handoff_marker_path(cfg, "demo")
+    marker.write_text("" if case == "mid_rewrite" else "777\n100\n", encoding="utf-8")
+    clock = ManualClock()
+    clock.install(monkeypatch, win)
+    bound = win.SUCCESSOR_ADOPT_TIMEOUT_SECS + win._HANDOFF_FRESHNESS_MARGIN_SECS
+    age = bound if case == "expired" else bound - 1
+    stamp = clock.time_ns() - int(age) * 1_000_000_000
+    os.utime(marker, ns=(stamp, stamp))
+    monkeypatch.setattr(win, "pid_exists", lambda pid: pid == 777 and case != "supervisor_gone")
+    running = case in ("late_in_the_window", "mid_rewrite")
+    assert win.is_active(cfg, "demo") is running
+    assert win.unit_state(cfg, "demo") == (("active", 0) if running else ("inactive", 0))
+    assert win.active_names(cfg) == ({"demo"} if running else set())
+
+
+def test_up_takes_a_restarting_pod_as_running_instead_of_refusing(
+    model, monkeypatch, tmp_path, capsys
+):
+    """Read as stopped, a pod mid-restart has a pid record naming no live gateway,
+    and `up` refused it."""
+    cfg, _state = model
+    contained(cfg)
+    win.record_supervised_pid(cfg, "demo", 4242)
+    win.handoff_marker_path(cfg, "demo").write_text("777\n100\n", encoding="utf-8")
+    monkeypatch.setattr(win, "pid_exists", lambda pid: pid == 777)
+    monkeypatch.setattr(pod_cli, "_resolve_or_die", lambda *_a: tmp_path / "checkout")
+    monkeypatch.setattr(pod_cli, "_audit", lambda *_a, **_kw: None)
+    monkeypatch.setattr(pod_cli.prov, "has_venv", lambda *_a: True)
+    monkeypatch.setattr(pod_cli.prov, "has_dist", lambda *_a: True)
+    monkeypatch.setattr(rt, "derive_port", lambda *_a: 8611)
+    monkeypatch.setattr(rt, "start_pod", lambda *_a: pytest.fail("a running pod was started"))
+    monkeypatch.setattr(pod_cli, "_wait_healthy", lambda *_a, **_kw: 200)
+    monkeypatch.setattr(rt, "mint_token", lambda *_a: "test-token")
+    args = argparse.Namespace(
+        name="demo",
+        seed=None,
+        ttl="2h",  # flake-ok: ttl is the token lifetime `up` records, not a wait or deadline
+        json=True,
+        provision=False,
+    )
+    pod_cli._up(cfg, args)
+    assert json.loads(capsys.readouterr().out)["token"] == "test-token"
 
 
 @pytest.mark.parametrize("state_name", ["reserved", "preparing_live"])
