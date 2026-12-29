@@ -24775,7 +24775,10 @@
       "context_selection": "Выделенный текст",
       "context_selection_cut": "Начало выделенного текста",
       "context_selection_too_long": "Выделение исключено: текст велик",
-      "context_leave_out": "Не отправлять: {{name}}"
+      "context_leave_out": "Не отправлять: {{name}}",
+      "live_voice_not_ready": "Живой разговор не настроен. Что ещё нужно, показано в разделе «Настройки → Computer Use».",
+      "live_voice_no_permission": "Этому профилю AWS нельзя использовать Amazon Nova 2 Sonic. Нужно разрешение bedrock:InvokeModel.",
+      "live_voice_no_answer": "Служба живого разговора не запустилась. Повтори попытку позже или проверь регион AWS в разделе «Настройки → Computer Use»."
     },
     "step": {
       "an_app": "приложение",
@@ -24835,7 +24838,9 @@
       "live_voice_turn_off": "Выключить {{provider}}",
       "live_voice_unread": "Не удалось загрузить «Живой разговор»",
       "live_voice_use": "Использовать {{provider}}",
-      "state_failed": "Не удалось загрузить переключатели ниже"
+      "state_failed": "Не удалось загрузить переключатели ниже",
+      "nova_sonic_about": "Твой голос и ответы передаются в Amazon Bedrock в твоём аккаунте AWS. Минута оживлённого разговора стоит около одного цента США. {{productName}} не хранит звук.",
+      "nova_sonic_languages": "Amazon указывает английский, испанский, итальянский, немецкий, португальский, французский и хинди. Китайский работал в наших тестах."
     },
     "permissions": {
       "title": "Разрешения",

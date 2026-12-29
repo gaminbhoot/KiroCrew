@@ -10349,7 +10349,10 @@
       "context_selection": "Selected text",
       "context_selection_cut": "Start of selected text",
       "context_selection_too_long": "Selection left out: text too large",
-      "context_leave_out": "Leave out {{name}}"
+      "context_leave_out": "Leave out {{name}}",
+      "live_voice_not_ready": "Live conversation isn’t set up. Settings → Computer Use shows what is missing.",
+      "live_voice_no_permission": "This AWS profile may not use Amazon Nova 2 Sonic. It needs the permission bedrock:InvokeModel.",
+      "live_voice_no_answer": "The live conversation service didn’t start. Try again later, or check the AWS region in Settings → Computer Use."
     },
     "step": {
       "an_app": "an app",
@@ -10409,7 +10412,9 @@
       "live_voice_turn_off": "Turn off {{provider}}",
       "live_voice_unread": "Could not load Live conversation",
       "live_voice_use": "Use {{provider}}",
-      "state_failed": "Could not load the switches below"
+      "state_failed": "Could not load the switches below",
+      "nova_sonic_about": "Your voice and the replies go to Amazon Bedrock in your AWS account, which bills about one cent for a busy minute. {{productName}} keeps no sound.",
+      "nova_sonic_languages": "Amazon lists English, French, German, Hindi, Italian, Portuguese and Spanish. Chinese worked in our tests."
     },
     "permissions": {
       "title": "Permissions",

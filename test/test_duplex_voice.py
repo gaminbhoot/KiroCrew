@@ -22,10 +22,11 @@ from aiohttp import WSServerHandshakeError, web
 from aiohttp.test_utils import TestClient, TestServer
 from teammate_caller import enable_teammates, publish_teammate
 
-from kiro_crew import speech_providers
+from kiro_crew import aws_consent, speech_providers
 from kiro_crew.computer_use.desktop_agent import voice_choice
 from kiro_crew.config import loader_locations
 from kiro_crew.dashboard import duplex_voice
+from kiro_crew.dashboard.handlers import aws_consent as consent
 from kiro_crew.dashboard.handlers import computer_use_desktop_agent as panel
 from kiro_crew.dashboard.handlers import desktop_agent_voice as mod
 from kiro_crew.platform.context import PlatformCompositionError
@@ -203,6 +204,8 @@ class _Gw:
 def provider(monkeypatch: Patch, tmp_path: Any) -> _Acme:
     acme = _Acme()
     monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+    # Alone: core's own provider has its tests in ``test_duplex_nova.py``.
+    monkeypatch.setattr(speech_providers, "duplex_providers", lambda: speech_providers._duplex)
     monkeypatch.setattr(speech_providers, "_duplex", (acme,))
     monkeypatch.setattr(panel, "preview_on", lambda _cfg=None: True)
 
@@ -1334,3 +1337,38 @@ async def test_a_malformed_frame_ends_the_session(
     await (ws.send_bytes(frame) if isinstance(frame, bytes) else ws.send_str(frame))
     assert await _closed(ws)
     assert provider.sessions[0].said == [] and provider.sessions[0].closed == 1
+
+
+@pytest.mark.parametrize("how", ["withdrawn", "confirmed again"])
+@pytest.mark.asyncio
+async def test_a_changed_aws_confirmation_ends_cores_own_provider_alone(
+    monkeypatch: Patch, tmp_path: Any, how: str
+) -> None:
+    """The microphone goes to the account confirmed before, until the session ends."""
+
+    async def probe(_profile: str, _region: str, **_more: Any) -> aws_consent.Identity:
+        return aws_consent.Identity(ok=True, account="123456789012")
+
+    monkeypatch.setattr(aws_consent, "aws_consent_path", lambda: tmp_path / "consent.json")
+    monkeypatch.setattr(aws_consent, "probe_identity", probe)
+    monkeypatch.setattr(consent, "is_owner_dashboard_request", lambda _request: True)
+    body = {"service": aws_consent.SERVICE_BEDROCK_VOICE, "expectedAccount": "123456789012"}
+    for side in ("expected", "target"):
+        body |= {f"{side}Profile": "voice", f"{side}Region": "us-east-1"}
+    app = web.Application()
+    app.router.add_post("/consent", consent.api_aws_consent_post)
+    app.router.add_delete("/consent", consent.api_aws_consent_delete)
+    loop = asyncio.get_running_loop()
+    own, other = loop.create_future(), loop.create_future()
+    monkeypatch.setattr(mod, "_open", {own: speech_providers.DUPLEX_BUILTIN, other: "acme-live"})
+    async with TestClient(TestServer(app)) as client:
+        # It needs the account's name, and a region that has the model.
+        for bad in ({"targetProfile": ""}, {"targetRegion": "eu-west-1"}):
+            assert (await client.post("/consent", json={**body, **bad})).status == 400
+        assert not own.done()
+        if how == "withdrawn":
+            answer = await client.delete("/consent", params={"service": body["service"]})
+        else:
+            answer = await client.post("/consent", json=body)
+        assert answer.status == 200, await answer.text()
+    assert own.done() and own.result() == "duplex_not_ready" and not other.done()

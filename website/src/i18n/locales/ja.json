@@ -23179,7 +23179,10 @@
       "context_selection": "選択したテキスト",
       "context_selection_cut": "選択したテキストの先頭",
       "context_selection_too_long": "テキストが多く、選択は含めません",
-      "context_leave_out": "{{name}} を含めない"
+      "context_leave_out": "{{name}} を含めない",
+      "live_voice_not_ready": "ライブ会話の設定が完了していません。不足しているものは「設定 → コンピューター使用」に表示されます。",
+      "live_voice_no_permission": "この AWS プロファイルには Amazon Nova 2 Sonic を使う権限がありません。bedrock:InvokeModel の権限が必要です。",
+      "live_voice_no_answer": "ライブ会話サービスを開始できませんでした。後でもう一度試すか、「設定 → コンピューター使用」で AWS リージョンを確認してください。"
     },
     "step": {
       "an_app": "アプリ",
@@ -23239,7 +23242,9 @@
       "live_voice_turn_off": "{{provider}} をオフにする",
       "live_voice_unread": "ライブ会話を読み込めませんでした",
       "live_voice_use": "{{provider}} を使う",
-      "state_failed": "下のスイッチを読み込めませんでした"
+      "state_failed": "下のスイッチを読み込めませんでした",
+      "nova_sonic_about": "あなたの声と返答は、あなたの AWS アカウントの Amazon Bedrock に送られます。会話が多い場合、1 分あたり約 1 米セントが請求されます。{{productName}} は音声を保存しません。",
+      "nova_sonic_languages": "Amazon が挙げている言語は、イタリア語、英語、スペイン語、ドイツ語、ヒンディー語、フランス語、ポルトガル語です。中国語は当社のテストで動作しました。"
     },
     "permissions": {
       "title": "権限",

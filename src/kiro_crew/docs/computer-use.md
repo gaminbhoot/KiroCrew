@@ -1010,9 +1010,9 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   place of **Retry** and opens the page that downloads it. You can also just type.
   With Computer Use or **Streaming** off, the microphone records one request at a
   time.
-- **Live conversation.** Kiro Crew ships no service for this, so you see the row only
-  when your edition adds one. Such a service both listens and speaks in the hands-free
-  session. Under **Live conversation** on the Computer Use page, press **Use** with its
+- **Live conversation.** One service both listens and speaks in the hands-free session.
+  Kiro Crew comes with **Amazon Nova Sonic** (next point), and your edition may add others.
+  None is on until you turn it on. Under **Live conversation** on the Computer Use page, press **Use** with its
   name to turn it on; a check mark and "is on" beside its name say that it is. It hears you
   from the moment you start a voice conversation with Ask Kiro Crew until you press **Stop
   listening** or listening ends in another way above, also during replies, and other people
@@ -1030,6 +1030,26 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   your disk does not answer. A
   service that is gone shows as **Not available** and hears nothing; it turns back on if it
   returns. **Turn off** takes it off the list.
+- **Amazon Nova Sonic.** It runs in your own AWS account. You need an AWS profile on this
+  Mac, the AWS CLI, and the voice libraries, which the desktop app has already (otherwise
+  the row shows how to install them). The profile needs the permission `bedrock:InvokeModel`
+  for Amazon Nova 2 Sonic.
+  If the profile gets its keys from a program (`credential_process`), give the program's
+  full path there.
+  1. Under **Live conversation**, type the name of the profile and pick a region. The model
+     is in us-east-1, us-west-2, eu-north-1 and ap-northeast-1.
+  2. The row shows which AWS account that is. Press **Confirm and enable**.
+  3. Press **Use Amazon Nova Sonic**.
+
+  AWS bills your account for it: about one cent for a minute with a lot of talk, and next to
+  nothing while nobody speaks (prices of December 28, 2026, in us-east-1). Amazon lists
+  English, French, German, Hindi, Italian, Portuguese and Spanish. Chinese worked in our
+  tests, but Amazon does not promise it. When you change from Chinese to English before a reply
+  came, it can miss that sentence: say it again. If it does not understand your language, press
+  **Turn off**: the speech-to-text and the voice in Settings > Voice take over again.
+  To stop it for good, press **Turn off**, and then **Withdraw confirmation**, which also ends
+  an open conversation. If it could not start and you changed something in AWS since, press
+  **Turn off** and **Use** once, and it is tried again.
 - **Your sessions.** Ask the panel about your Kiro Crew sessions, such as "report on
   all my sessions", or to take you to one, such as "take me to the session that was
   fixing the login page". The agent reads the sessions your sidebar lists, with the

@@ -88,8 +88,20 @@ SERVICE_COST_EXPLORER = "ce"
 #: NAME currently resolves to, and knowledge search triggers it with nobody
 #: watching -- the same shape as Polly/Transcribe above, so the same gate.
 SERVICE_BEDROCK_KB = "bedrock-kb"
+#: Amazon Nova Sonic, the duplex voice provider (``duplex_nova``). Its profile and region are
+#: this grant's own: no other setting names who hears the microphone.
+SERVICE_BEDROCK_VOICE = "bedrock-voice"
+#: The services whose target comes from the form that asks, since no config holds it. A grant
+#: of one is told from the next by its ``grant_id``, and is revoked only as the one compared.
+REQUEST_TARGET_SERVICES: frozenset[str] = frozenset({SERVICE_BEDROCK_KB, SERVICE_BEDROCK_VOICE})
 GATED_SERVICES: frozenset[str] = frozenset(
-    {SERVICE_POLLY, SERVICE_TRANSCRIBE, SERVICE_S3, SERVICE_COST_EXPLORER, SERVICE_BEDROCK_KB}
+    {
+        SERVICE_POLLY,
+        SERVICE_TRANSCRIBE,
+        SERVICE_S3,
+        SERVICE_COST_EXPLORER,
+        *REQUEST_TARGET_SERVICES,
+    }
 )
 
 #: Human-facing service names for the confirmation surfaces and the log lines.
@@ -99,6 +111,7 @@ SERVICE_LABELS: dict[str, str] = {
     SERVICE_S3: "Amazon S3 (cloud drive storage)",
     SERVICE_COST_EXPLORER: "AWS Cost Explorer",
     SERVICE_BEDROCK_KB: "Amazon Bedrock (knowledge base retrieval)",
+    SERVICE_BEDROCK_VOICE: "Amazon Bedrock (Nova Sonic voice)",
 }
 
 #: Serialises the read-modify-write of the consent store. Every writer below
@@ -396,10 +409,10 @@ def record_grant(
         account=account,
         arn=arn,
         granted_at=granted_at,
-        # Only the Bedrock grant is revoked by compare-and-delete, so only it
-        # needs an identity per recording; the other services' rows keep the
+        # Only these grants are revoked by compare-and-delete, so only they
+        # need an identity per recording; the other services' rows keep the
         # shape they had before the field existed.
-        grant_id=uuid.uuid4().hex if service == SERVICE_BEDROCK_KB else "",
+        grant_id=uuid.uuid4().hex if service in REQUEST_TARGET_SERVICES else "",
     )
     with _STORE_LOCK:
         # Inside the lock, before the read: a concurrent writer must not be able
@@ -490,7 +503,7 @@ def _revoke_on_drift(service: str, grant: Grant) -> bool:
     row's own ``service`` field, so a hand-edited row cannot redirect the
     revoke to another service's grant. Returns True when a grant was removed.
     """
-    if service != SERVICE_BEDROCK_KB:
+    if service not in REQUEST_TARGET_SERVICES:
         return revoke(service)
     return revoke_if_matches(
         service,

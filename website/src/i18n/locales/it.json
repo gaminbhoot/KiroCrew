@@ -24243,7 +24243,10 @@
       "context_selection": "Testo selezionato",
       "context_selection_cut": "Inizio del testo selezionato",
       "context_selection_too_long": "Selezione esclusa: troppo testo",
-      "context_leave_out": "Non includere {{name}}"
+      "context_leave_out": "Non includere {{name}}",
+      "live_voice_not_ready": "La conversazione dal vivo non è configurata. Impostazioni → Computer Use mostra cosa manca.",
+      "live_voice_no_permission": "Questo profilo AWS non può usare Amazon Nova 2 Sonic. Serve l’autorizzazione bedrock:InvokeModel.",
+      "live_voice_no_answer": "Il servizio di conversazione dal vivo non si è avviato. Riprova più tardi o controlla la regione AWS in Impostazioni → Computer Use."
     },
     "step": {
       "an_app": "un’app",
@@ -24303,7 +24306,9 @@
       "live_voice_turn_off": "Disattiva {{provider}}",
       "live_voice_unread": "Impossibile caricare la conversazione dal vivo",
       "live_voice_use": "Usa {{provider}}",
-      "state_failed": "Impossibile caricare gli interruttori qui sotto"
+      "state_failed": "Impossibile caricare gli interruttori qui sotto",
+      "nova_sonic_about": "La tua voce e le risposte vanno ad Amazon Bedrock nel tuo account AWS, che addebita circa un centesimo di dollaro per un minuto di conversazione intensa. {{productName}} non conserva alcun suono.",
+      "nova_sonic_languages": "Amazon elenca francese, hindi, inglese, italiano, portoghese, spagnolo e tedesco. Il cinese ha funzionato nei nostri test."
     },
     "permissions": {
       "title": "Autorizzazioni",

@@ -957,13 +957,22 @@ class Ended:
 
 DuplexEvent = Union[Transcript, UtteranceEnd, Speech, SpeechEnd, Ended]
 
+#: What :meth:`DuplexSession.start` answers for a refusal the page has words for. Settings has
+#: a step left, or the account could not be read again.
+DUPLEX_NOT_READY = "duplex_not_ready"
+#: The person's own account may not use the service.
+DUPLEX_NO_PERMISSION = "duplex_no_permission"
+#: The service took no session, or did not answer.
+DUPLEX_NO_ANSWER = "duplex_no_answer"
+
 
 class DuplexSession(Protocol):
     """One open voice session. Core sends the next ``say`` only once the last one ended.
     ``close()`` keeps no audio and no text, and is safe to call twice."""
 
     async def start(self) -> Optional[str]:
-        """``None``, or why the session cannot start."""
+        """``None``, or why the session cannot start: a ``DUPLEX_*`` word, or any other text,
+        which reaches nobody."""
 
     async def send_audio(self, pcm16_16k: bytes) -> bool:
         """The microphone, 16 kHz mono. False once the session takes no more."""
@@ -994,6 +1003,10 @@ class DuplexProvider(Protocol):
     It may also have an optional ``learn_more_url``: an https address of at most 300
     characters, a page on what it does with what it hears. Settings links to it before the
     owner picks; boot refuses the registry for one that is anything else.
+
+    And an optional ``refusal()``, BLOCKING and quick: ``""``, or :data:`DUPLEX_NOT_READY`
+    while something the owner gave the provider is gone. Core asks it before a session and all
+    through it, and ends it then.
     """
 
     name: str

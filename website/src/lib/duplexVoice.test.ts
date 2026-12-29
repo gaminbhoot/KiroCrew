@@ -130,6 +130,7 @@ describe('a provider that ends while the capture runs', () => {
     ['its socket breaks', 'duplex_failed', (s: FakeSocket) => s.drop(1006)],
     ['its socket closes as if all were well', 'duplex_failed', (s: FakeSocket) => s.drop()],
     ['it fails', 'duplex_failed', (s: FakeSocket) => s.get({ type: 'error', code: 'duplex_failed' })],
+    ['it does not start, for a reason the page can name', 'duplex_no_permission', (s: FakeSocket) => s.get({ type: 'error', code: 'duplex_no_permission' })],
     ['the gateway refuses with a code of its own', 'duplex_failed', (s: FakeSocket) => s.get({ type: 'error', code: 'duplex_busy' })],
   ])('%s: the capture hears %s once and closes, nothing is opened, and speech-to-text listens next', async (_case, code, end) => {
     const listens = renderHook(() => useDuplexListens()).result

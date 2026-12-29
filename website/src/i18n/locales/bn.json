@@ -23711,7 +23711,10 @@
       "context_selection": "নির্বাচিত লেখা",
       "context_selection_cut": "নির্বাচিত লেখার শুরু",
       "context_selection_too_long": "নির্বাচন বাদ: লেখা খুব বড়",
-      "context_leave_out": "{{name}} বাদ দাও"
+      "context_leave_out": "{{name}} বাদ দাও",
+      "live_voice_not_ready": "লাইভ কথোপকথন সেট আপ করা নেই। কী বাকি আছে তা সেটিংস → Computer Use-এ দেখা যায়।",
+      "live_voice_no_permission": "এই AWS প্রোফাইল Amazon Nova 2 Sonic ব্যবহার করতে পারে না। এর bedrock:InvokeModel অনুমতি দরকার।",
+      "live_voice_no_answer": "লাইভ কথোপকথনের পরিষেবা শুরু হয়নি। পরে আবার চেষ্টা করো, অথবা সেটিংস → Computer Use-এ AWS অঞ্চল দেখো।"
     },
     "step": {
       "an_app": "একটি অ্যাপ",
@@ -23771,7 +23774,9 @@
       "live_voice_turn_off": "{{provider}} বন্ধ করো",
       "live_voice_unread": "লাইভ কথোপকথন লোড করা যায়নি",
       "live_voice_use": "{{provider}} ব্যবহার করো",
-      "state_failed": "নিচের সুইচগুলো লোড করা যায়নি"
+      "state_failed": "নিচের সুইচগুলো লোড করা যায়নি",
+      "nova_sonic_about": "তোমার কণ্ঠ ও উত্তরগুলো তোমার AWS অ্যাকাউন্টের Amazon Bedrock-এ যায়, যা বেশি কথাবার্তার এক মিনিটের জন্য প্রায় এক মার্কিন সেন্ট নেয়। {{productName}} কোনো শব্দ রাখে না।",
+      "nova_sonic_languages": "Amazon-এর তালিকায় আছে ইংরেজি, ইতালীয়, জার্মান, পর্তুগিজ, ফরাসি, স্প্যানিশ ও হিন্দি। আমাদের পরীক্ষায় চীনা কাজ করেছে।"
     },
     "permissions": {
       "title": "অনুমতি",

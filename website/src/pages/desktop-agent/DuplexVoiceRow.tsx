@@ -10,9 +10,10 @@ import { isNotFoundError } from '../../api/apiError'
 import { DUPLEX_VOICE_CHOICE_QUERY_KEY } from '../../api/desktopAgentStateQuery'
 import { parseSpeechProviders, speechProviderNotice } from '../../lib/speechProviders'
 import { i18nT } from '../../i18n/t'
+import NovaSonicSetup, { NOVA_SONIC, useNovaConsent } from './NovaSonicSetup'
 
 /** Which one service listens and speaks in the panel's voice session: its name, what it hears
- *  and a button for each, and nothing when this edition has none and none is recorded. The row holds no choice
+ *  and a button for each, and nothing when there is none and none is recorded. The row holds no choice
  *  of its own: what it shows is the record, and each press writes it. */
 export default function DuplexVoiceRow() {
   const queryClient = useQueryClient()
@@ -22,6 +23,8 @@ export default function DuplexVoiceRow() {
     // Read again, not taken from the answer: another window may have pressed since.
     onSettled: () => queryClient.invalidateQueries({ queryKey: DUPLEX_VOICE_CHOICE_QUERY_KEY }),
   })
+  // Read also while this computer lacks what it needs: a confirmation can be withdrawn then too.
+  const nova = useNovaConsent(!!parseSpeechProviders(data?.providers)?.some(p => p.name === NOVA_SONIC))
   // A gateway without the route has no provider either. What was read before a failed read may
   // be another window's old choice, so no button stands on it.
   if (error) {
@@ -68,20 +71,27 @@ export default function DuplexVoiceRow() {
       {providers.map(p => {
         const provider = p.label || p.name
         const on = p.name === data.chosen
-        const notice = speechProviderNotice(providers, p.name)
+        const own = p.name === NOVA_SONIC
+        // The shared rule leaves a built-in to its own panel, which is this row.
+        const notice = own ? (p.available ? null : p) : speechProviderNotice(providers, p.name)
+        // Its own row offers no Use before the account is confirmed: every session would be refused.
+        const use = own && !(p.available && nova.data?.granted) ? null : button(p.name, i18nT('desktopAgent.card.live_voice_use', { provider }))
         return (
           <div key={p.name}>
             {row(p.name, on ? i18nT('desktopAgent.card.live_voice_on', { provider }) : provider, <>
               {i18nT('desktopAgent.card.live_voice_hears', { stop: i18nT('desktopAgent.panel.stop_listening'), speak: i18nT('desktopAgent.card.speak_replies') })}
-              {/* The provider's own words, as plain text. */}
-              {p.description && <span className="mt-0.5 block text-text">{p.description}</span>}
+              {/* An edition's provider has its own words, as plain text. */}
+              {(own || p.description) && <span className="mt-0.5 block text-text">{own ? i18nT('desktopAgent.card.nova_sonic_about') : p.description}</span>}
+              {own && <span className="mt-0.5 block">{i18nT('desktopAgent.card.nova_sonic_languages')}</span>}
               {p.learnMoreUrl && (
                 <a href={p.learnMoreUrl} target="_blank" rel="noopener noreferrer" aria-label={i18nT('desktopAgent.card.live_voice_learn_more', { provider })} className="mt-0.5 inline-flex items-center gap-1 text-accent hover:underline">
                   {i18nT('components.redaction.coach_learn_more')} <ExternalLink size={12} aria-hidden="true" />
                 </a>
               )}
-            </>, on ? turnOff(provider) : button(p.name, i18nT('desktopAgent.card.live_voice_use', { provider })), on)}
+            </>, on ? turnOff(provider) : use, on)}
             {notice && <SpeechProviderNotice entry={notice} testId="desktop-agent-live-voice-status" askAgent={false} />}
+            {own && nova.data && (p.available || nova.data.granted) && <NovaSonicSetup status={nova.data} />}
+            {own && nova.isError && <ErrorNotice variant="inline" message={i18nT('components.awsConsentGate.status_failed')} testId="nova-sonic-unread" className="pb-1" />}
           </div>
         )
       })}

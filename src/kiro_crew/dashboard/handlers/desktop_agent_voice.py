@@ -47,6 +47,7 @@ from kiro_crew.dashboard.handlers.computer_use_desktop_agent import (
 from kiro_crew.dashboard.origin import check_origin, mark_audit_claimed
 from kiro_crew.dashboard.ws_heartbeat import LagTolerantWebSocketResponse
 from kiro_crew.platform.context import redact_via_context
+from kiro_crew.platform.interfaces import DUPLEX_NOT_READY
 from kiro_crew.provider_checks import bounded, one_line
 
 logger = logging.getLogger(__name__)
@@ -142,6 +143,9 @@ def _withdrawn(agent: DesktopAgent, name: str, admitted: "list[Any]") -> str:
     provider = speech_providers.duplex_provider(name)
     if provider is None or voice_choice.read().name != name:
         return CODE_REVOKED
+    # Only the one word: a provider's other text would reach the page and the audit.
+    if (refusal := getattr(provider, "refusal", None)) is not None and refusal():
+        return DUPLEX_NOT_READY
     admitted[:] = provider, cfg.stt
     return ""
 
@@ -173,11 +177,12 @@ def _end(ended: "asyncio.Future[str]", code: str) -> None:
         ended.set_result(code)
 
 
-def end_open_sessions(code: str, *, keep: str = "") -> None:
+def end_open_sessions(code: str, *, keep: str = "", only: str = "") -> None:
     """On the loop. The owner withdrew what an open voice session needs: end each now, but
-    not one over the provider called *keep*, which the owner picked again."""
+    not one over the provider called *keep*, which the owner picked again, and with *only* none
+    over another provider than that."""
     for ended, name in _open.items():
-        if not keep or name != keep:
+        if name == (only or name) and (not keep or name != keep):
             _end(ended, code)
 
 
@@ -252,6 +257,7 @@ async def _choice(record: voice_choice.Choice) -> "dict[str, object]":
         said = redact_via_context(str(getattr(provider, "description", "")))
         # Once more on one line: a phrase a pattern names may stand there only now.
         said = redact_via_context(" ".join(said.split()))
+        row["builtin"] = provider.name == speech_providers.DUPLEX_BUILTIN
         row["learn_more_url"] = speech_providers.learn_more_url(provider)
         row["description"] = one_line(said, speech_providers.MAX_DESCRIPTION_CHARS) or ""
     here = speech_providers.duplex_provider(record.name) is not None

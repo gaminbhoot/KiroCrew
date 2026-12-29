@@ -63,8 +63,9 @@ export default function AwsConsentGate({
    */
   askAgent?: boolean
   /**
-   * Explicit (profile, region) to confirm — bedrock-kb only, where the target
-   * lives in the add-source form until the source is saved. The backend probes
+   * Explicit (profile, region) to confirm: for bedrock-kb, where the target
+   * lives in the add-source form until the source is saved, and bedrock-voice,
+   * where the grant itself keeps it. The backend probes
    * this target fresh and 409s on any echo mismatch, and a grant only ever
    * authorizes calls whose (profile, region) match it exactly.
    */
