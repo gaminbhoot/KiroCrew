@@ -364,6 +364,25 @@ def store_image_file(
     return f"![image]({_encode_destination(stored, angle_wrapped=False)})"
 
 
+def store_card_picture(name: str, data: bytes, *, sessions_dir: Path, stem: str) -> bool:
+    """Keep *data*, a picture of a decision card answered in this chat, as *name*.
+
+    *name* is the gateway's own, made from the content (``decision_card_images.fit``), so one
+    already stored holds these bytes. False when the session is at its ceiling. ``OSError``
+    when it cannot be written.
+    """
+    target_dir = attachments_dir(sessions_dir, stem)
+    dest = target_dir / name
+    if dest.exists():
+        return True
+    if len(data) > MAX_ATTACHMENT_BYTES_PER_SESSION - _stored_bytes(target_dir):
+        _report_full(target_dir)
+        return False
+    mkdirs_owner_only(target_dir)
+    atomic_write(dest, data, mode=0o600)
+    return True
+
+
 #: The digest prefix a stored attachment's basename carries.
 _STORED_NAME_RE = re.compile(rf"^[0-9a-f]{{{_DIGEST_CHARS}}}-(.+)$")
 

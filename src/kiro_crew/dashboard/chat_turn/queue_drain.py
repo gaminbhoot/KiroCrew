@@ -768,6 +768,8 @@ async def _start_next_queued_turn(
     # the read after it are the only awaits in the drain that suspend, so they come
     # before the sweep below: every decision from there to the dequeue reads the
     # slot as it is at the pop.
+    from kiro_crew.dashboard import decision_cards_busy, webhook_queue
+    from kiro_crew.dashboard.decision_card_face import frame_card_meta
     from kiro_crew.shared_crew.admission_entry import queued_work_ids
     from kiro_crew.shared_crew.admission_gate import installed_service
 
@@ -777,17 +779,17 @@ async def _start_next_queued_turn(
             work_ids = queued_work_ids([item])
             if work_ids and await service._cancelled_parked(work_ids) is not None:
                 slot.queue_remove_by_id(item["id"])
+                decision_cards_busy.reopen_discarded(state, [item.get("meta")])
                 state.broadcast_ws("queue_pop", {"slot": slot.key, "queue_id": item["id"]})
 
     # What the store says of the webhook connections the queue names, for the two
     # sweeps below. Read last, so access cut during the probes above is seen. A turn
     # another drain started while the file was read runs first: this queue drains at
     # its end.
-    from kiro_crew.dashboard import webhook_queue
-
     task_before = slot.task
+    paged = await decision_cards_busy.put_pages_back(state, slot)
     connections = await webhook_queue.read_connections(slot)
-    if connections and (slot.task is not task_before or slot.is_closing):
+    if (connections or paged) and (slot.task is not task_before or slot.is_closing):
         return False
 
     # Queued app text cannot be re-admitted on an ordinary reopened slot.
@@ -804,6 +806,7 @@ async def _start_next_queued_turn(
         if app_row_replay_refused(slot, item):
             refused_selected |= item.get("id") == required_queue_id
             slot.queue_remove_by_id(item["id"])
+            decision_cards_busy.reopen_discarded(state, [item.get("meta")])
             state.broadcast_ws("queue_pop", {"slot": slot.key, "queue_id": item["id"]})
             slot.append("error", APP_ROW_REPLAY_MESSAGE, meta={"code": APP_ROW_REPLAY_CODE})
     if refused_selected:
@@ -1325,6 +1328,8 @@ async def _start_next_queued_turn(
             **attachment_meta(item.get("meta")),
             **quote_meta(item.get("meta"), user_origin=queue_entry_is_user_origin(item)),
             **banner_meta(item.get("meta")),
+            # The card it answers, drawn at once: no edit, recall or pin of its row.
+            **frame_card_meta(item.get("meta")),
         }
         from kiro_crew.dashboard.chat_delivery import normalize_send_id
 
@@ -1725,6 +1730,10 @@ async def _start_next_queued_turn(
             )
     if superseded_steer_row is not None and superseded_steer_row is not current_row:
         _retire_superseded_steer_row(state, slot, superseded_steer_row, current_row)
+    if slot._answers_kept:
+        from kiro_crew.dashboard.decision_cards_kept import answer_read
+
+        answer_read(state, slot, consumed, steered=False)
 
     # Per-turn consumption cell for a drained sub-agent completion (see
     # _arm_queued_delivery_settlement): owned by THIS turn, so a successor turn
