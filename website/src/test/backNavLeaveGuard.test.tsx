@@ -42,6 +42,7 @@ import {
   NavigationBackGuard,
   useMayLeaveForNavigation,
 } from '../components/NavigationLeaveGuard'
+import { isTrapEntry, routerEntry } from '../lib/routeHistoryPosition'
 
 // Flipped per describe block: the mobile back bar reaches history through
 // `navigate(-1)`, which is the one in-app exit a duplicate entry can collide with.
@@ -247,6 +248,81 @@ describe('browser Back navigation leave guard', () => {
     typeDraft('half-written prompt')
     await pressBack(() => expect(confirmSpy).toHaveBeenCalled())
     expect(draftValue()).toBe('half-written prompt')
+    expect(loc()).toBe('/capabilities')
+  })
+
+  /** Forward until the guard's own entry, with nothing ahead of it. */
+  const forwardToTheEnd = async (onThePage = () => {}) => {
+    await act(async () => { window.history.forward() })
+    await waitFor(() => expect(screen.getByLabelText('draft')).toBeInTheDocument())
+    onThePage()
+    await act(async () => { window.history.forward() })
+    await waitFor(() => expect(isTrapEntry(routerEntry().state)).toBe(true))
+  }
+  /** A reload keeps the stack and loses everything the guard had counted. */
+  const reload = (page: { unmount: () => void }) => { page.unmount(); renderDashboard() }
+  const DRAFT = 'half-written prompt'
+
+  it.each<[string, (page: { unmount: () => void }) => void | Promise<void>]>([
+    ['a reload', page => { reload(page); typeDraft(DRAFT) }],
+    ['Forward with nothing ahead', async () => {
+      await pressBack(() => expect(loc()).toBe('/schedule'))
+      await forwardToTheEnd()
+      typeDraft(DRAFT)
+    }],
+    ['Forward with nothing ahead, then another page', async () => {
+      await pressBack(() => expect(loc()).toBe('/schedule'))
+      await forwardToTheEnd()
+      await enterCapabilities()
+      typeDraft(DRAFT)
+    }],
+    ['a reload, and typing before the last Forward', async page => {
+      reload(page)
+      await pressBack(() => expect(loc()).toBe('/schedule'))
+      await forwardToTheEnd(() => typeDraft(DRAFT))
+    }],
+    ['a reload on the entry beneath, then Forward', async page => {
+      await pressBack(() => expect(loc()).toBe('/schedule'))
+      await forwardToTheEnd(() => reload(page))
+      typeDraft(DRAFT)
+    }],
+    ['a reload on an older entry of the guard, then Forward to a newer one', async page => {
+      click('Chat')
+      await waitFor(() => expect(loc()).toBe('/chat'))
+      await enterCapabilities()
+      typeDraft('thrown away too')
+      await pressBack(() => expect(loc()).toBe('/chat'))
+      await pressBack(() => expect(isTrapEntry(routerEntry().state)).toBe(true))
+      reload(page)
+      await act(async () => { window.history.forward() })
+      await waitFor(() => expect(loc()).toBe('/chat'))
+      await forwardToTheEnd()
+      typeDraft(DRAFT)
+    }],
+    ['a confirmed Back with nowhere to go', async () => {
+      // At the start of the history the browser drops the move: no popstate.
+      const go = vi.spyOn(window.history, 'go').mockImplementationOnce(() => {})
+      await pressBack(() => expect(go).toHaveBeenCalledTimes(1))
+      typeDraft('')
+      click('Chat')
+      await waitFor(() => expect(loc()).toBe('/chat'))
+      await enterCapabilities()
+      typeDraft(DRAFT)
+    }],
+  ])('asks on every Back for a draft typed after %s', async (_name, before) => {
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const page = renderDashboard()
+    await enterCapabilities()
+    typeDraft('thrown away')
+    await before(page)
+
+    confirmSpy.mockClear().mockReturnValue(false)
+    for (const asked of [1, 2]) {
+      await pressBack(() => expect(confirmSpy).toHaveBeenCalledTimes(asked))
+      // The step back onto the guard's own entry lands in a later task.
+      await waitFor(() => expect(isTrapEntry(routerEntry().state)).toBe(true))
+    }
+    expect(draftValue()).toBe(DRAFT)
     expect(loc()).toBe('/capabilities')
   })
 
