@@ -33,8 +33,19 @@ in for it:
   total or headroom to use up. It holds on :data:`BASELINE_PLATFORM`, the CI lane the
   list is read on; ``--update`` refuses to run anywhere else.
 
-The modules cannot see memory that grows without a new module (a large table built at
-import, a module that grows); that is the price of not reading RSS.
+A module list cannot see a module that grows, so the baseline also holds each listed
+``kiro_crew`` module's code size (:data:`BASELINE_FILE` ``code_bytes``: the length of
+``marshal.dumps`` of its source compiled with ``-OO`` and without line tables, see
+:func:`_code_size`; it is the same bytes on every run and within a few bytes across
+patch releases of one Python). Each module is held to its own line: one that moves more
+than :data:`CODE_NOISE_BYTES` from it, up or down, fails until the change that moved it
+writes the new size (``--update``; down too, so the room freed cannot be spent unseen).
+The only slack is that patch-release noise, so a change cannot grow into room another
+change left: two changes that grow different modules edit different lines and land
+checked, and two that grow one module edit the same line and conflict in git. Left over:
+two changes to one module that each move it by no more than the noise. Memory a module
+builds at import from small code (a large computed table) is still not seen; that is the
+price of not reading RSS or ``tracemalloc``, which made this check seven times slower.
 
 A failure names the import that began each new graph. Move that import into the function
 that needs it (a lazy import), or, when the module must load there (a line-cap split
@@ -52,11 +63,13 @@ from __future__ import annotations
 import contextlib
 import http.server
 import json
+import marshal
 import site
 import socketserver
 import subprocess
 import sys
 import threading
+import types
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -73,6 +86,13 @@ BASELINE_FILE = Path(__file__).resolve().parent / "mcp_helper_after_first_calls_
 
 #: The interpreter the baseline is read on and held on: the Linux CI lane.
 BASELINE_PLATFORM = "linux 3.12"
+
+#: How far one module's code size may move from its baseline line. The size is the same
+#: bytes on every run; only a Python patch release moves it: 3.12.3 against 3.12.16
+#: moved 6 of the 981 listed modules, by at most 20 bytes. Not room to grow into.
+CODE_NOISE_BYTES = 32
+
+_SRC = Path(__file__).resolve().parents[1] / "src"
 
 #: server -> the calls a chat sends it first (the whole-chat rig's workload). The three
 #: with no calls are read idle: booted, listed, handlers imported.
@@ -414,6 +434,49 @@ def _held(reading: dict) -> set[str]:
     return {key for key in keys if key is not None} - {_key(name) for name in startup}
 
 
+def _source(name: str) -> Path | None:
+    """The source file of ``kiro_crew`` module *name* in this checkout, if it has one."""
+    base = _SRC.joinpath(*name.split("."))
+    for path in (base.with_name(base.name + ".py"), base / "__init__.py"):
+        if path.is_file():
+            return path
+    return None
+
+
+def _without_line_tables(code: types.CodeType) -> types.CodeType:
+    consts = tuple(
+        _without_line_tables(const) if isinstance(const, types.CodeType) else const
+        for const in code.co_consts
+    )
+    return code.replace(co_consts=consts, co_linetable=b"")
+
+
+def _code_size(name: str) -> int:
+    """The bytes of module *name*'s code as an optimized helper loads it: its source
+    compiled under its own name (so the checkout's path is not in it) with ``-OO`` (the
+    launcher's optimized start drops docstrings and asserts), without line tables (they
+    change between patch releases of one Python: 3.12.3 and 3.12.16 differ by 27 KB on
+    ``mcp-core`` with them, and by at most 20 bytes per module without them), marshalled
+    as a ``.pyc`` holds it."""
+    path = _source(name)
+    if path is None:
+        return 0
+    code = compile(path.read_bytes(), name, "exec", dont_inherit=True, optimize=2)
+    # nosemgrep: python.lang.security.audit.marshal.marshal-usage -- dumps this checkout's own code to count bytes; nothing is loaded
+    return len(marshal.dumps(_without_line_tables(code)))
+
+
+def _code_sizes(names: set[str]) -> dict[str, int]:
+    return {name: _code_size(name) for name in sorted(names)}
+
+
+def _moved(rows: dict[str, int], sizes: dict[str, int]) -> dict[str, int]:
+    """``{module: bytes moved}`` for each module in *rows* whose size in *sizes* is more
+    than :data:`CODE_NOISE_BYTES` from its own row."""
+    moved = {name: sizes.get(name, 0) - row for name, row in rows.items()}
+    return {name: delta for name, delta in moved.items() if abs(delta) > CODE_NOISE_BYTES}
+
+
 def _platform() -> str:
     return f"{sys.platform} {sys.version_info[0]}.{sys.version_info[1]}"
 
@@ -526,6 +589,60 @@ def test_every_listed_package_module_still_loads(command: str, readings: dict[st
 _UPDATE = "PYTHONPATH=src python test/test_mcp_helper_after_first_calls_budget.py --update"
 
 
+def test_the_baseline_sizes_exactly_the_listed_package_modules() -> None:
+    baseline = _load_baseline()
+    listed = {name for names in baseline["servers"].values() for name in names}
+    assert set(baseline["code_bytes"]) == {
+        name for name in listed if _is_package(name)
+    }, f"code_bytes must hold one line per listed kiro_crew module: {_UPDATE}"
+
+
+def test_each_module_is_held_to_its_own_size_line() -> None:
+    """No shared total: room one module leaves is not room another may grow into."""
+    rows = {"kiro_crew.a": 1000, "kiro_crew.b": 1000}
+    assert _moved(rows, {"kiro_crew.a": 1032, "kiro_crew.b": 968}) == {}
+    assert _moved(rows, {"kiro_crew.a": 1033, "kiro_crew.b": 967}) == {
+        "kiro_crew.a": 33,
+        "kiro_crew.b": -33,
+    }
+    assert _moved(rows, {"kiro_crew.a": 1500, "kiro_crew.b": 500}) == {
+        "kiro_crew.a": 500,
+        "kiro_crew.b": -500,
+    }
+
+
+def test_each_listed_module_keeps_its_code_size() -> None:
+    """Catches a module that grows, which the module list cannot see; the list tests above
+    keep the sized modules equal to the ones the servers load."""
+    rows = _listed_baseline()["code_bytes"]
+    sizes = _code_sizes(set(rows))
+    moved = _moved(rows, sizes)
+    if not moved:
+        return
+    order = sorted(moved, key=lambda name: (-abs(moved[name]), name))
+    lines = [
+        f"{len(moved)} kiro_crew module(s) moved more than {CODE_NOISE_BYTES} B from "
+        "their code_bytes line (+ grew, - shrank):"
+    ]
+    for name in order[:15]:
+        lines.append(f"  {moved[name]:+,} B  {name} ({rows[name]:,} B -> {sizes[name]:,} B)")
+    if len(order) > 15:
+        lines.append(f"  ... and {len(order) - 15} more")
+    if any(delta > 0 for delta in moved.values()):
+        lines.append(
+            "Grew: keep the new code off the servers' start and first-call path (move it "
+            "into a module only the call that needs it imports), or shrink what grew. If "
+            "it must load there, write the new size in this change and say in the PR what "
+            "grew and why: " + _UPDATE
+        )
+    if any(delta < 0 for delta in moved.values()):
+        lines.append(
+            "Shrank: lower those lines in this same change, so the room freed cannot be "
+            "spent unseen (the ratchet clicking): " + _UPDATE
+        )
+    pytest.fail("\n".join(lines), pytrace=False)
+
+
 def _listed_baseline() -> dict:
     """The baseline, or a skip where it is not held."""
     baseline = _load_baseline()
@@ -578,6 +695,17 @@ def _graph_lines(graphs: dict[tuple[str, str], tuple]) -> list[str]:
     return lines
 
 
+def _rows(package: set[str]) -> dict[str, int]:
+    """New ``code_bytes`` lines: a module's old line stays while its size is within the
+    noise of it, so a refresh on another patch release rewrites only what moved."""
+    sizes = _code_sizes(package)
+    old = {
+        name: row for name, row in _load_baseline().get("code_bytes", {}).items() if name in sizes
+    }
+    moved = _moved(old, sizes)
+    return {name: old[name] if name in old and name not in moved else sizes[name] for name in sizes}
+
+
 def _update(tmp_root: Path) -> None:
     """Read every server now and write :data:`BASELINE_FILE`."""
     server = _LoopbackServer(("127.0.0.1", 0), _Gateway)
@@ -588,6 +716,7 @@ def _update(tmp_root: Path) -> None:
             command: sorted(_held(reading))
             for command, reading in _read_all(tmp_root, server.server_address[1]).items()
         }
+        package = {name for names in servers.values() for name in names if _is_package(name)}
     finally:
         server.shutdown()
         server.server_close()
@@ -596,6 +725,7 @@ def _update(tmp_root: Path) -> None:
         "PYTHONPATH=src python test/test_mcp_helper_after_first_calls_budget.py --update",
         "platform": BASELINE_PLATFORM,
         "servers": servers,
+        "code_bytes": _rows(package),
     }
     BASELINE_FILE.write_text(json.dumps(document, indent=1) + "\n", encoding="utf-8")
     for command, names in servers.items():
