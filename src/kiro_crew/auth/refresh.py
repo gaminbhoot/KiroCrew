@@ -18,15 +18,20 @@ import functools
 import json
 import logging
 import os
+import socket
 import threading
 from datetime import datetime, timedelta, timezone
+from typing import TYPE_CHECKING, Any, Callable, TypeVar
 
 import aiohttp
 
+from kiro_crew import executor_resolver
 from kiro_crew.auth.login.endpoints import (
     DEFAULT_TOKEN_TTL_SECS,
     USER_AGENT,
     oidc_url,
+    social_issuer_extra,
+    social_revoke_url,
     social_service_url,
 )
 from kiro_crew.auth.login.external_idp import granted_scope
@@ -35,7 +40,12 @@ from kiro_crew.http_proxy import resolve_proxy
 from kiro_crew.loop_lock import LoopBoundLock
 from kiro_crew.platform_compat import acquire_lock, release_lock
 
+if TYPE_CHECKING:  # `ResolveResult` exists only from aiohttp 3.10; setup.cfg allows 3.9.
+    from aiohttp.abc import ResolveResult
+
 logger = logging.getLogger(__name__)
+
+_T = TypeVar("_T")
 
 # Every request to the sign-in service is bounded. aiohttp's own default is five
 # minutes, which on a black-holed route leaves a poll or a renewal hanging many
@@ -283,7 +293,8 @@ async def _refresh(token: KasToken, *, session: aiohttp.ClientSession) -> KasTok
 
 
 async def _refresh_social(token: KasToken, *, session: aiohttp.ClientSession) -> KasToken:
-    url = f"{social_service_url()}/refreshToken"
+    service = social_service_url()
+    url = f"{service}/refreshToken"
     async with session.post(
         url,
         json={"refreshToken": token.refresh_token},
@@ -297,6 +308,11 @@ async def _refresh_social(token: KasToken, *, session: aiohttp.ClientSession) ->
     profile_arn = data.get("profileArn") or token.profile_arn
     if not profile_arn:
         raise RefreshError("social refresh returned no profile ARN")
+    extra = dict(token.extra)
+    if data.get("refreshToken"):
+        # A replacement refresh token is the answering service's: the issuer a
+        # sign-out revokes at must name it, not the service of the first sign-in.
+        extra.update(social_issuer_extra(service))
     return KasToken(
         access_token=data["accessToken"],
         expires_at=_expiry(data.get("expiresIn")),
@@ -305,8 +321,98 @@ async def _refresh_social(token: KasToken, *, session: aiohttp.ClientSession) ->
         refresh_token=data.get("refreshToken") or token.refresh_token,
         profile_arn=profile_arn,
         region=token.region,
-        extra=dict(token.extra),
+        extra=extra,
     )
+
+
+#: A sign-out's revoke must not hold the user up: one deadline over the proxy lookup,
+#: name resolution and the request, and never retried.
+REVOKE_DEADLINE_SECS = 5.0
+
+
+async def _on_daemon(fn: Callable[..., _T], *args: Any) -> _T:
+    """``fn(*args)`` on a daemon thread, awaited without joining it.
+
+    For a lookup that can stall (the OS proxy settings, DNS): the caller's deadline
+    abandons it. On the loop's default executor the worker would instead be joined
+    when ``asyncio.run`` and the interpreter shut down (the CLI).
+    """
+    loop = asyncio.get_running_loop()
+    answer: asyncio.Future[_T] = loop.create_future()
+
+    def _settle(result: Any, err: BaseException | None) -> None:
+        if answer.done():
+            return
+        if err is not None:
+            answer.set_exception(err)
+        else:
+            answer.set_result(result)
+
+    def _work() -> None:
+        result: Any = None
+        err: BaseException | None = None
+        try:
+            result = fn(*args)
+        except BaseException as exc:  # noqa: BLE001 - handed to the waiting coroutine
+            err = exc
+        try:
+            loop.call_soon_threadsafe(_settle, result, err)
+        except RuntimeError:
+            pass  # the loop is gone: the caller already gave up
+
+    threading.Thread(target=_work, name="kirocrew-revoke-lookup", daemon=True).start()
+    return await answer
+
+
+class _DaemonResolver(aiohttp.abc.AbstractResolver):
+    """Resolves like :class:`~kiro_crew.executor_resolver.ExecutorResolver` (the same
+    lookups and six-key answers), on :func:`_on_daemon` instead of a pool."""
+
+    async def resolve(
+        self, host: str, port: int = 0, family: socket.AddressFamily = socket.AF_INET
+    ) -> list[ResolveResult]:
+        hosts = await _on_daemon(executor_resolver._resolve, host, port, family)
+        return hosts  # type: ignore[return-value]
+
+    async def close(self) -> None:
+        return None
+
+
+async def _post_revoke(url: str, refresh_token: str) -> None:
+    proxy = await _on_daemon(resolve_proxy, url)
+    connector = aiohttp.TCPConnector(resolver=_DaemonResolver())
+    async with aiohttp.ClientSession(connector=connector) as session:
+        async with session.post(
+            url,
+            json={"refreshToken": refresh_token},
+            headers=_JSON_HEADERS,
+            proxy=proxy,
+            allow_redirects=False,
+        ) as resp:
+            if resp.status >= 300:
+                logger.debug("social sign-out revoke answered HTTP %s", resp.status)
+
+
+async def revoke_social(token: KasToken) -> None:
+    """Best-effort ``POST {service}/logout`` for a social *token*'s refresh token, as
+    kiro-cli's ``logout_social`` does (``auth/social.rs``). Never raises.
+
+    Called only AFTER the local delete, so the user is signed out whatever this
+    answers. Goes only to :func:`social_revoke_url` (the built-in host, for a token it
+    issued), through the proxy the refresh path uses, follows no redirect, and logs
+    the status or the error class at DEBUG, never the token. One deadline,
+    :data:`REVOKE_DEADLINE_SECS`, covers the proxy lookup, DNS and the request; the
+    two lookups run on daemon threads (:func:`_on_daemon`), so a stalled one is
+    abandoned rather than holding the CLI's exit or the gateway.
+    """
+    url = social_revoke_url(token.extra)
+    refresh_token = token.refresh_token
+    if not refresh_token or url is None:
+        return
+    try:
+        await asyncio.wait_for(_post_revoke(url, refresh_token), REVOKE_DEADLINE_SECS)
+    except Exception as err:  # noqa: BLE001 - best-effort; the local sign-out already holds
+        logger.debug("social sign-out revoke failed: %s", type(err).__name__)
 
 
 async def _refresh_sso_oidc(token: KasToken, *, session: aiohttp.ClientSession) -> KasToken:

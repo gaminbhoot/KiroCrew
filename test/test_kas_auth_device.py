@@ -250,7 +250,7 @@ def test_token_from_poll_rejects_non_string_credential_fields():
             data = dict(base)
             data[field] = bad
             with pytest.raises(DeviceAuthError):
-                device._token_from_poll(data, SocialProvider.GOOGLE)
+                device._token_from_poll(data, SocialProvider.GOOGLE, service="https://auth.example")
 
 
 @pytest.mark.asyncio

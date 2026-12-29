@@ -166,5 +166,32 @@ def social_service_url() -> str:
     return os.environ.get("KIRO_AUTH_SERVICE_URL", _DEFAULT_SOCIAL_SERVICE).rstrip("/")
 
 
+#: ``KasToken.extra`` key recording which social service issued a social sign-in, so a
+#: sign-out revokes only a token the built-in service is known to have issued.
+SOCIAL_SERVICE_EXTRA_KEY = "social_service"
+
+
+def social_issuer_extra(service: str) -> dict[str, str]:
+    """The ``KasToken.extra`` a social sign-in records: *service*, the base URL its
+    token request was actually sent to (read once, before the request, never again
+    after the answer, so a setting changed meanwhile cannot relabel the token)."""
+    return {SOCIAL_SERVICE_EXTRA_KEY: service}
+
+
+def social_revoke_url(extra: object) -> str | None:
+    """Where a social sign-out revokes its refresh token, or ``None`` to skip the revoke.
+
+    Only the built-in social service, never a configured host, and only for a token
+    whose recorded issuer (*extra*, the token's ``KasToken.extra``) IS that service. A
+    sign-out sends the refresh token unasked, so a token from another host, or one
+    stored before the issuer was recorded, is never sent anywhere (the local delete
+    still signs out).
+    """
+    issuer = extra.get(SOCIAL_SERVICE_EXTRA_KEY) if isinstance(extra, dict) else None
+    if issuer != _DEFAULT_SOCIAL_SERVICE:
+        return None
+    return f"{_DEFAULT_SOCIAL_SERVICE}/logout"
+
+
 def oidc_url(region: str) -> str:
     return f"https://oidc.{region}.amazonaws.com"

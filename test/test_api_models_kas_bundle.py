@@ -517,6 +517,8 @@ class TestTheRecordingFollowsTheVault:
         store = TokenStore(tmp_path)
         monkeypatch.setattr(bridge, "default_token_store", lambda: store)
         monkeypatch.setattr(bundle, "_bundle_installed", lambda: True)
+        # A social sign-out revokes at the real social host; never from a test.
+        monkeypatch.setattr("kiro_crew.auth.refresh.social_revoke_url", lambda extra: None)
         return store
 
     async def _record_under_the_vault(self) -> None:

@@ -243,7 +243,9 @@ class TestLogout:
         assert cli_kas.kas_cmd(_parse("logout")) == 0
         assert "KIRO_API_KEY" not in capsys.readouterr().out
 
-    def test_logout_empties_every_slot(self, home_store, capsys):
+    def test_logout_empties_every_slot(self, home_store, capsys, monkeypatch):
+        # No revoke at the real social host (pinned in test_kas_login_small_gaps.py).
+        monkeypatch.setattr("kiro_crew.auth.refresh.social_revoke_url", lambda extra: None)
         home_store.save(_token())
         home_store.save(_token("social", "Google"))
         assert cli_kas.kas_cmd(_parse("logout")) == 0

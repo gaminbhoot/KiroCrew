@@ -41,6 +41,7 @@ from kiro_crew.auth.refresh import (
     RefreshError,
     RefreshRejected,
     ensure_fresh,
+    revoke_social,
 )
 from kiro_crew.auth.shape import Transport, select_transport
 from kiro_crew.auth.store import (
@@ -881,7 +882,8 @@ class KasLoginService:
                 pending.polling = False
 
         session = await self._http()
-        url = f"{social_service_url()}/oauth/device/poll"
+        service = social_service_url()
+        url = f"{service}/oauth/device/poll"
         payload = {"deviceCode": pending.auth.device_code, "clientId": USER_AGENT}
         answered = False
         try:
@@ -933,7 +935,7 @@ class KasLoginService:
             return {"status": "expired"}
         if status == "authorized":
             try:
-                token = device._token_from_poll(data, pending.provider)
+                token = device._token_from_poll(data, pending.provider, service=service)
             except device.DeviceAuthError as err:
                 # Approved but unusable (e.g. no profile ARN) — surface as error,
                 # and drop the entry so the dashboard restarts cleanly.
@@ -1354,12 +1356,9 @@ class KasLoginService:
                     # attempt a refresh (``refresh_blocker``), which those readers
                     # still count as usable. Any slot kept here outranks the new
                     # sign-in, so the poll says the previous one may still win.
-                    # SSO-OIDC refuses a refresh past the client registration's
-                    # own expiry with a bare invalid_client, so that counts too.
-                    lapse = held.client_secret_expires_at
-                    unrenewable = bool(held.refresh_blocker()) or (
-                        isinstance(lapse, int) and lapse <= datetime.now(timezone.utc).timestamp()
-                    )
+                    # A lapsed client registration is already signed out
+                    # (``KasToken.is_usable``).
+                    unrenewable = bool(held.refresh_blocker())
                     if not is_signed_in(self._store, held) or (held.is_expired() and unrenewable):
                         return True
                     shadowing = True
@@ -1796,40 +1795,82 @@ class KasLoginService:
         written after a sign-out reports success. A begin still talking to the
         issuer is covered by the epoch bump: it registers into the new epoch
         and is refused (``SignedOutDuringLoginError``).
+
+        A social (Google / GitHub) slot is also revoked at the provider once the
+        local delete has succeeded (:func:`kiro_crew.auth.refresh.revoke_social`):
+        best-effort, a short timeout, and a failed revoke still ends signed out.
         """
-        async with self._lock:
-            self._epoch += 1
-            entries = list(self._pending.values())
-            self._pending.clear()
-            self._replaces.clear()
-            self._signout_gen.clear()
-            # Released BEFORE the store is touched: a delete that raises must not
-            # leave a loopback listener holding its port with no entry left to
-            # find it by.
-            for entry in entries:
-                _release(entry)
-            # An unknown kind raises before any write -- checked here against the
-            # store's own list, with no filesystem call on the serving loop.
-            if identity not in KNOWN_IDENTITIES:
-                raise ValueError(f"unknown identity kind: {identity!r}")
+        # Social tokens whose local delete succeeded. Revoked even when a later step
+        # of the sign-out fails: once deleted here, no retry can find them again.
+        revoked: list[KasToken] = []
+        try:
+            async with self._lock:
+                self._epoch += 1
+                entries = list(self._pending.values())
+                self._pending.clear()
+                self._replaces.clear()
+                self._signout_gen.clear()
+                # Released BEFORE the store is touched: a delete that raises must not
+                # leave a loopback listener holding its port with no entry left to
+                # find it by.
+                for entry in entries:
+                    _release(entry)
+                # An unknown kind raises before any write -- checked here against the
+                # store's own list, with no filesystem call on the serving loop.
+                if identity not in KNOWN_IDENTITIES:
+                    raise ValueError(f"unknown identity kind: {identity!r}")
 
-            def _delete_all_and_bump() -> None:
-                self._store.delete(identity)
-                for other in KNOWN_IDENTITIES:
-                    if other != identity:
-                        self._store.delete(other)
-                # Then tell every OTHER process on this host: a login pending in
-                # the gateway while this runs in a shell (or the reverse) compares
-                # this before it persists, and refuses. Deletes and bump sit under
-                # one sign-out flock with that compare-and-save, so no login can
-                # slip a write between them.
-                self._store.bump_signout_generation()
+                pending: list[KasToken] = []
 
-            await asyncio.to_thread(self._store.with_signout_lock, _delete_all_and_bump)
-            # Nothing may resolve after a sign-out. A slot that survived is a
-            # failure to sign out, not a detail.
-            if await asyncio.to_thread(self._store.resolve) is not None:
-                raise TokenStoreError("a stored Kiro identity survived sign-out")
+                def _keep_for_revoke(held: KasToken) -> bool:
+                    pending.append(held)
+                    return True
+
+                def _delete_social() -> None:
+                    # Judged and deleted under the social refresh lock, so the token
+                    # kept for the revoke below is the one deleted, never one a
+                    # concurrent refresh has just rotated away. An entry that cannot
+                    # be read is still deleted; it is just not revoked.
+                    try:
+                        if self._store.delete_if("social", _keep_for_revoke):
+                            revoked.extend(pending)
+                            return
+                    except TokenStoreError:
+                        pass
+                    # Unreadable, or its delete failed: delete it plainly, and
+                    # revoke what was read, if anything was.
+                    self._store.delete("social")
+                    revoked.extend(pending)
+
+                def _delete_all_and_bump() -> None:
+                    if identity == "social":
+                        _delete_social()
+                    else:
+                        self._store.delete(identity)
+                    for other in KNOWN_IDENTITIES:
+                        if other == identity:
+                            continue
+                        if other == "social":
+                            _delete_social()
+                        else:
+                            self._store.delete(other)
+                    # Then tell every OTHER process on this host: a login pending in
+                    # the gateway while this runs in a shell (or the reverse) compares
+                    # this before it persists, and refuses. Deletes and bump sit under
+                    # one sign-out flock with that compare-and-save, so no login can
+                    # slip a write between them.
+                    self._store.bump_signout_generation()
+
+                await asyncio.to_thread(self._store.with_signout_lock, _delete_all_and_bump)
+                # Nothing may resolve after a sign-out. A slot that survived is a
+                # failure to sign out, not a detail.
+                if await asyncio.to_thread(self._store.resolve) is not None:
+                    raise TokenStoreError("a stored Kiro identity survived sign-out")
+        finally:
+            # Outside the lock and after the delete: revoke a social sign-in at the
+            # provider too, as kiro-cli does. Best-effort, never raises.
+            for held in revoked:
+                await revoke_social(held)
 
     def _drop_records(self, login_id: str) -> _PendingKind | None:
         """Remove every per-login record (caller holds ``self._lock``); returns the entry.

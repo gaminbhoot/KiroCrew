@@ -47,6 +47,7 @@ from kiro_crew.auth.login.endpoints import (
     CALLBACK_PORTS,
     USER_AGENT,
     portal_url,
+    social_issuer_extra,
     social_service_url,
 )
 from kiro_crew.auth.store import KasToken, SocialProvider
@@ -297,7 +298,8 @@ async def exchange_code(
     session: aiohttp.ClientSession,
 ) -> KasToken:
     """Exchange the authorization code for a token at {service}/oauth/token."""
-    url = f"{social_service_url()}/oauth/token"
+    service = social_service_url()
+    url = f"{service}/oauth/token"
     payload = {"code": code, "code_verifier": code_verifier, "redirect_uri": redirect_uri}
     async with session.post(url, json=payload, headers=_HEADERS, proxy=resolve_proxy(url)) as resp:
         if resp.status != 200:
@@ -327,6 +329,7 @@ async def exchange_code(
         identity="social",
         refresh_token=data.get("refreshToken"),
         profile_arn=profile_arn,
+        extra=social_issuer_extra(service),
     )
 
 

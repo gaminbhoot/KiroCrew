@@ -28,6 +28,7 @@ import aiohttp
 from kiro_crew.auth.login.endpoints import (
     DEFAULT_TOKEN_TTL_SECS,
     USER_AGENT,
+    social_issuer_extra,
     social_service_url,
 )
 from kiro_crew.auth.store import KasToken, SocialProvider
@@ -97,7 +98,8 @@ async def poll_device_token(
 
     Raises DeviceAuthError on expiry, an invalid code, or a missing profile ARN.
     """
-    url = f"{social_service_url()}/oauth/device/poll"
+    service = social_service_url()
+    url = f"{service}/oauth/device/poll"
     payload = {"deviceCode": auth.device_code, "clientId": USER_AGENT}
 
     while datetime.now(timezone.utc) < auth.expires_at:
@@ -122,7 +124,7 @@ async def poll_device_token(
         if status == "invalid_token":
             raise DeviceAuthError("invalid device code")
         if status == "authorized":
-            return _token_from_poll(data, provider)
+            return _token_from_poll(data, provider, service=service)
         # Unknown status — treat as transient and keep polling.
         logger.debug("unexpected device poll status: %r", status)
         await asyncio.sleep(auth.interval_secs)
@@ -144,7 +146,7 @@ def _require_str(data: dict, key: str) -> str:
     return value
 
 
-def _token_from_poll(data: dict, provider: SocialProvider) -> KasToken:
+def _token_from_poll(data: dict, provider: SocialProvider, *, service: str) -> KasToken:
     access_token = _require_str(data, "accessToken")
     refresh_token = _require_str(data, "refreshToken")
     profile_arn = _require_str(data, "profileArn")
@@ -166,6 +168,7 @@ def _token_from_poll(data: dict, provider: SocialProvider) -> KasToken:
         identity="social",
         refresh_token=refresh_token,
         profile_arn=profile_arn,
+        extra=social_issuer_extra(service),
     )
 
 
