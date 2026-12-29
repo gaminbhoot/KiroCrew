@@ -74,7 +74,7 @@ export const ContentRenderer = memo(function ContentRenderer({
   lang, lineNums, wordWrap, onChange, onSave,
   previewRef, displayContent, isMarkdown,
   markdownClassName, previewStyle, flush, editorRef, diffBase, diffSplit, diffExpandUnchanged, onLiveDiffDegraded,
-  onFileOpen, onFolderOpen,
+  onFileOpen, onFolderOpen, themeScope = false,
 }: {
   isRichType: boolean
   /** A text-backed rich type (json, csv, ...) shown as its source: the code
@@ -123,6 +123,9 @@ export const ContentRenderer = memo(function ContentRenderer({
   /** Live-diff editing only: whether the code editor dropped its live diff
    *  for being over the inline budget (see `PierreEditorImpl`). */
   onLiveDiffDegraded?: (degraded: boolean) => void
+  /** The Markdown file preview (MarkdownPanel) only: the rendered document is
+   *  the `mc-markdown` theme scope. An artifact (ArtifactBody) never sets it. */
+  themeScope?: boolean
 }) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   const codeFile = useMemo(
@@ -236,7 +239,7 @@ export const ContentRenderer = memo(function ContentRenderer({
             </div>
           ) : (
             <BasePathCtx.Provider value={filePath || null}>
-              <MarkdownRenderer content={displayContent} sourcePos onFileOpen={onFileOpen} onFolderOpen={onFolderOpen} />
+              <MarkdownRenderer content={displayContent} sourcePos onFileOpen={onFileOpen} onFolderOpen={onFolderOpen} themeScope={themeScope} />
             </BasePathCtx.Provider>
           )}
         </div>
